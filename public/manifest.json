@@ -1,0 +1,25 @@
+{
+  "name": "Akshaya Products - POS",
+  "short_name": "Akshaya Products",
+  "description": "Akshaya Products Point of Sale, Billing & Store Management",
+  "start_url": "/pos",
+  "display": "standalone",
+  "background_color": "#F3F7FF",
+  "theme_color": "#002A9A",
+  "orientation": "any",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

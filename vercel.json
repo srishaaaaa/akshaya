@@ -1,0 +1,14 @@
+{
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "/pos",
+      "permanent": false
+    },
+    {
+      "source": "/pos/admin/secure/control-panel/:path*",
+      "destination": "/pos",
+      "permanent": true
+    }
+  ]
+}
