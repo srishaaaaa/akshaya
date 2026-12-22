@@ -676,7 +676,7 @@ export default function CustomersCRM({
                                 [b.kind === "advance" ? "Advance paid" : "Paid", inr(b.paid)],
                                 ...(b.balance > 0 ? [["Balance", inr(b.balance)]] : []),
                                 ["Payment", b.mode || "—"],
-                                ...(b.dueDate ? [[b.kind === "advance" ? "Delivery date" : "Credit due", fmtDate(b.dueDate)]] : []),
+                                ...(b.dueDate ? [[b.kind === "advance" ? "Due date" : "Credit due", fmtDate(b.dueDate)]] : []),
                                 ...(b.settledAt ? [[b.status === "Cancelled" ? "Cancelled on" : b.kind === "advance" ? "Billed on" : "Settled on", fmtDate(b.settledAt)]] : []),
                                 ...(b.fromAdvance ? [[b.kind === "advance" ? "Final bill" : "From advance", b.fromAdvance]] : []),
                                 ...(b.notes ? [["Notes", b.notes]] : []),
@@ -925,7 +925,7 @@ export default function CustomersCRM({
           <section className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
             <h4 className="px-5 pt-5 pb-1 text-sm font-black text-black">Advance orders</h4>
             <p className="px-5 pb-3 text-[11px] text-black/50">
-              Advance paid, delivery date, balance to collect and the final bill each advance became.
+              Advance paid, due date, balance to collect and the final bill each advance became.
             </p>
             {billSearch}
             {billTable(advances, "No advance orders.")}

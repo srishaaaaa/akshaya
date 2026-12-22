@@ -381,7 +381,7 @@ export async function setAdvanceOrderStatus(id: string, status: AdvanceOrderStat
   return await dbStore.updateAdvanceOrderStatus(id, status);
 }
 
-/** Changes the expected delivery date (YYYY-MM-DD) of an advance order. */
+/** Changes the due date (YYYY-MM-DD) of an advance order. */
 export async function setAdvanceDeliveryDate(id: string, date: string): Promise<{ success: boolean; error?: string }> {
   if (!isSupabaseConfigured) return { success: false, error: "Database not connected" };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { success: false, error: "Pick a valid date" };

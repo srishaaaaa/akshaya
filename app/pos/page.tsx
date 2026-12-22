@@ -4077,7 +4077,7 @@ export default function POSBilling() {
       alert("No advance orders to export for the current filters.");
       return;
     }
-    const headers = ["Deposit ID", "Date", "Customer", "Phone", "Total", "Paid", "Balance", "Delivery", "Status", "Items"];
+    const headers = ["Deposit ID", "Date", "Customer", "Phone", "Total", "Paid", "Balance", "Due Date", "Status", "Items"];
     const rows = filteredAdvanceOrders.map((a) => {
       const t = calculateOrderTotals({ ...a, status: a.status === "COMPLETED" ? "PENDING" : a.status, credit_status: undefined } as any);
       return [
@@ -4109,7 +4109,7 @@ export default function POSBilling() {
     setAdvanceOrders((prev) => prev.map((x) => (x.id === a.id ? { ...x, delivery_date: date } : x)));
     const res = await setAdvanceDeliveryDate(a.id, date);
     if (!res.success) {
-      alert(res.error || "Could not change the delivery date.");
+      alert(res.error || "Could not change the due date.");
       void fetchData();
     }
   };
@@ -6466,7 +6466,7 @@ export default function POSBilling() {
                 </div>
 
                 <div>
-                  <label className="block text-[10px] font-bold text-[#000000] uppercase tracking-wider mb-1.5">Expected Delivery Date</label>
+                  <label className="block text-[10px] font-bold text-[#000000] uppercase tracking-wider mb-1.5">Due Date</label>
                   <DateParts
                     value={advDeliveryDate}
                     onChange={(v: string) => setAdvDeliveryDate(v)}
@@ -6784,7 +6784,7 @@ export default function POSBilling() {
                   </div>
 
                   {selectedAdvance.delivery_date && (
-                    <p className="text-[11px] font-bold text-[#3B4A6B]"><Calendar className="w-3 h-3 inline mr-1" />Delivery: {new Date(selectedAdvance.delivery_date).toLocaleDateString()}</p>
+                    <p className="text-[11px] font-bold text-[#3B4A6B]"><Calendar className="w-3 h-3 inline mr-1" />Due: {new Date(selectedAdvance.delivery_date).toLocaleDateString("en-IN")}</p>
                   )}
                   {selectedAdvance.notes && (
                     <div className="bg-[#FEF9C3] border border-[#EAB308]/30 rounded-lg p-2.5 text-[11px] text-[#78350F]">
@@ -6942,7 +6942,7 @@ export default function POSBilling() {
                 <span>Customer Name</span>
                 <span>Mobile Number</span>
                 <span>Total Due</span>
-                <span>Delivery</span>
+                <span>Due Date</span>
                 <span className="text-right">Status</span>
               </div>
               {filteredAdvanceOrders.length === 0 ? (
@@ -6975,7 +6975,7 @@ export default function POSBilling() {
                         <DateParts
                           value={a.delivery_date ? String(a.delivery_date).slice(0, 10) : ""}
                           onChange={(v: string) => changeAdvanceDeliveryDate(a, v)}
-                          title="Expected delivery date"
+                          title="Due date"
                           className="w-full max-w-[150px] bg-white border border-black/10 rounded-xl px-2.5 py-2 text-[11px] font-bold text-[#1D4ED8] focus:outline-none focus:border-shop cursor-pointer"
                         />
                       </div>
