@@ -3591,17 +3591,34 @@ export default function POSBilling() {
   );
 
   // Customers billed on this counter, offered when setting a customer-wise rate.
-  const rateCustomers = useMemo(
-    () =>
-      Array.from(
-        new Map(
-          orders
-            .filter((o) => String(o.customerPhone || "").replace(/\D/g, "").length >= 10)
-            .map((o) => [String(o.customerPhone).replace(/\D/g, "").slice(-10), { phone: String(o.customerPhone), name: o.customerName || "" }] as const),
-        ).values(),
-      ),
-    [orders],
-  );
+  // Includes each customer's bill count, last bill and what they paid per product, for the rate finder.
+  const rateCustomers = useMemo(() => {
+    const map = new Map<string, { phone: string; name: string; bills: number; billed: number; lastAt: string; products: Record<string, { kg: number; lastRate: number; lastAt: string }> }>();
+    for (const o of orders as any[]) {
+      const phone = String(o.customerPhone || o.customer_phone || "").replace(/\D/g, "").slice(-10);
+      if (phone.length !== 10) continue;
+      const at = String(o.createdAt || o.created_at || "");
+      const c = map.get(phone) || { phone, name: "", bills: 0, billed: 0, lastAt: "", products: {} };
+      const name = String(o.customerName || o.customer_name || "").trim();
+      if (name && (!c.name || at >= c.lastAt)) c.name = name;
+      c.bills += 1;
+      c.billed += Number(o.grandTotal ?? o.grand_total ?? o.total) || 0;
+      if (at > c.lastAt) c.lastAt = at;
+      for (const it of o.items || []) {
+        const pid = String(it.product_id ?? "");
+        if (!pid) continue;
+        const e = c.products[pid] || { kg: 0, lastRate: 0, lastAt: "" };
+        e.kg += Number(it.qty ?? it.quantity) || 0;
+        if (at >= e.lastAt) {
+          e.lastAt = at;
+          e.lastRate = Number(it.price ?? it.snapshot_price) || 0;
+        }
+        c.products[pid] = e;
+      }
+      map.set(phone, c);
+    }
+    return [...map.values()];
+  }, [orders]);
   const rateProducts = useMemo(
     () =>
       channelCatalog
