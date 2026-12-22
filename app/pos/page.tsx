@@ -607,6 +607,8 @@ export default function POSBilling() {
   const [partyGstNo, setPartyGstNo] = useState("");
   const [customerRates, setCustomerRates] = useState<CustomerRate[]>([]);
   const [ratesForProduct, setRatesForProduct] = useState<CatalogItem | null>(null);
+  // Set when "Save & add customer rates" is used on a new product: opens its rates once saved.
+  const ratesAfterSaveRef = useRef(false);
   useEffect(() => {
     listCustomerRates().then(setCustomerRates).catch(() => {});
   }, []);
@@ -1705,7 +1707,9 @@ export default function POSBilling() {
         setCatalog((prev) => prev.map(c => c.id === editingCatalogId ? newItem : c));
       } else {
         setCatalog([...catalog, newItem]);
+        if (ratesAfterSaveRef.current) setRatesForProduct(newItem);
       }
+      ratesAfterSaveRef.current = false;
 
       if (catalogTargetRowId) {
         updateItem(catalogTargetRowId, "name", product.name);
@@ -3586,6 +3590,26 @@ export default function POSBilling() {
     [catalog, isWholesale],
   );
 
+  // Customers billed on this counter, offered when setting a customer-wise rate.
+  const rateCustomers = useMemo(
+    () =>
+      Array.from(
+        new Map(
+          orders
+            .filter((o) => String(o.customerPhone || "").replace(/\D/g, "").length >= 10)
+            .map((o) => [String(o.customerPhone).replace(/\D/g, "").slice(-10), { phone: String(o.customerPhone), name: o.customerName || "" }] as const),
+        ).values(),
+      ),
+    [orders],
+  );
+  const rateProducts = useMemo(
+    () =>
+      channelCatalog
+        .filter((c) => !c.variantName)
+        .map((c) => ({ id: String(c.productId || c.id), name: c.name, price: Number(c.price) || 0 })),
+    [channelCatalog],
+  );
+
   // Customer-wise rates for the customer being billed on this counter (product id -> rate).
   const customerRateMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -4232,6 +4256,7 @@ export default function POSBilling() {
       {/* Catalog Modal */}
       {showCatalogModal && (() => {
         const closeCatalog = () => {
+          ratesAfterSaveRef.current = false;
           resetCatalogForm();
           setEditingCatalogId(null);
           setShowCatalogModal(false);
@@ -4513,6 +4538,49 @@ export default function POSBilling() {
                 >
                   <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${newCatShowInBilling ? "left-[22px]" : "left-0.5"}`} />
                 </button>
+              </section>
+
+              {/* 5. Customer-wise rates */}
+              <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
+                {section(
+                  "5",
+                  `Customer-wise Rates · ${isWholesale ? "Wholesale" : "Retail"}`,
+                  "A special rate per kg for one customer. It is used automatically when you bill that customer's mobile number.",
+                )}
+                {(() => {
+                  const editing = catalog.find((c) => c.id === editingCatalogId);
+                  const pid = editing ? String(editing.productId || editing.id) : "";
+                  if (!editingCatalogId || !pid || isNaN(Number(pid))) {
+                    return (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[#2F6FED]/40 bg-[#F3F7FF] px-3.5 py-3">
+                        <p className="text-xs font-semibold text-[#1E3A8A]">Save this product first, then add rates for your customers.</p>
+                        <button
+                          type="button"
+                          disabled={isSavingCatalog}
+                          onClick={() => {
+                            ratesAfterSaveRef.current = true;
+                            void addToCatalog();
+                          }}
+                          className="rounded-xl bg-[#002A9A] px-4 py-2 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
+                        >
+                          Save &amp; add customer rates
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="mt-3">
+                      <CustomerRatesEditor
+                        channel={saleChannel}
+                        products={rateProducts}
+                        rates={customerRates}
+                        onRatesChange={setCustomerRates}
+                        productId={pid}
+                        customers={rateCustomers}
+                      />
+                    </div>
+                  );
+                })()}
               </section>
             </div>
 
@@ -10175,19 +10243,11 @@ export default function POSBilling() {
               </div>
               <CustomerRatesEditor
                 channel={saleChannel}
-                products={channelCatalog
-                  .filter((c) => !c.variantName)
-                  .map((c) => ({ id: String(c.productId || c.id), name: c.name, price: Number(c.price) || 0 }))}
+                products={rateProducts}
                 rates={customerRates}
                 onRatesChange={setCustomerRates}
                 productId={String(ratesForProduct.productId || ratesForProduct.id)}
-                customers={Array.from(
-                  new Map(
-                    orders
-                      .filter((o) => String(o.customerPhone || "").replace(/\D/g, "").length >= 10)
-                      .map((o) => [String(o.customerPhone).replace(/\D/g, "").slice(-10), { phone: String(o.customerPhone), name: o.customerName || "" }] as const),
-                  ).values(),
-                )}
+                customers={rateCustomers}
               />
             </div>
           </div>

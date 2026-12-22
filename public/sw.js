@@ -2,7 +2,7 @@
 //  - Static files (hashed JS/CSS, fonts, images, icons): cache-first, so repeat visits do not wait on the network.
 //  - Pages: network-first (always fresh data), with the cached copy only as an offline fallback.
 //  - Everything else (API calls, server actions) is left alone.
-const CACHE_NAME = 'akshaya-pos-v9'; // bump when logo or icons change
+const CACHE_NAME = 'akshaya-pos-v10'; // bump when logo or icons change
 const ASSETS_TO_CACHE = ['/manifest.json', '/logo.png', '/icon.png', '/icon-maskable.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
