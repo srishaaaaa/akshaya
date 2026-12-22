@@ -8,7 +8,7 @@ import ExpenseCategoryManager, { type CategoryChanges } from "@/app/components/E
 import { loadExpenseCategories, applyCategoryChanges as saveCategoryChanges, DEFAULT_EXPENSE_CATEGORIES } from "@/lib/expenseCategories";
 import { buildXlsx, buildXlsxMulti, type XlsxCell } from "@/lib/xlsx";
 import CreditDueNotifier from "@/app/components/CreditDueNotifier";
-import React, { useState, useRef, useEffect, useMemo } from "react";
+import React, { Fragment, useState, useRef, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
   User,
@@ -1233,6 +1233,38 @@ export default function POSBilling() {
 
   const removeItem = (id: string) => {
     setItems(items.filter((item) => item.id !== id));
+  };
+
+  // Catalog popover: tick several products, then add them to the bill in one go.
+  const [catalogPicks, setCatalogPicks] = useState<string[]>([]);
+  const toggleCatalogPick = (id: string) =>
+    setCatalogPicks((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  // One bill line per ticked product: empty rows are filled first (starting with the row the
+  // catalog was opened from); a product already on the bill just gets 1 kg more.
+  const addCatalogPicks = (rowId: string) => {
+    const picked = catalogPicks
+      .map((id) => billingCatalog.find((c) => c.id === id))
+      .filter((c): c is CatalogItem => !!c);
+    setItems((prev) => {
+      let next = [...prev];
+      const isEmpty = (i: OrderItem) => !i.name.trim() && !Number(i.price);
+      for (const c of picked) {
+        const pid = String(c.productId || c.id);
+        const existing = next.findIndex((i) => String(i.product_id ?? "") === pid && i.name === c.name);
+        if (existing >= 0) {
+          next = next.map((i, idx) => (idx === existing ? { ...i, qty: roundKg((Number(i.qty) || 0) + 1) } : i));
+          continue;
+        }
+        const line = { name: c.name, desc: c.desc || "", price: Number(c.price ?? 0), qty: 1, product_id: pid, customerRate: Boolean(c.isCustomerRate) };
+        const own = next.findIndex((i) => i.id === rowId && isEmpty(i));
+        const slot = own >= 0 ? own : next.findIndex(isEmpty);
+        if (slot >= 0) next = next.map((i, idx) => (idx === slot ? { ...i, ...line } : i));
+        else next.push({ id: Math.random().toString(), ...line });
+      }
+      return next;
+    });
+    setCatalogPicks([]);
+    setActiveCatalogRowId(null);
   };
 
   const updateItem = (id: string, field: keyof OrderItem, value: any) => {
@@ -5520,6 +5552,7 @@ export default function POSBilling() {
                                       : item.id,
                                   );
                                   setCatalogSearch("");
+                                  setCatalogPicks([]);
                                 }}
                                 className="flex items-center justify-center gap-1.5 border border-[#2F6FED]/30 bg-[#2F6FED]/5 text-shop hover:bg-[#2F6FED]/10 px-3 py-2 rounded-lg text-[10px] font-bold transition-colors uppercase tracking-wider shrink-0 cursor-pointer w-full sm:w-auto"
                               >
@@ -5566,8 +5599,13 @@ export default function POSBilling() {
                                       ))}
                                     </select>
                                   </div>
-                                  <div className="max-h-48 overflow-y-auto">
+                                  <div className="max-h-72 overflow-y-auto">
                                     {(() => {
+                                      // Listed category by category (in category order), others last.
+                                      const rank = (c: CatalogItem) => {
+                                        const i = categories.findIndex((k) => k.name === (c.category || "General"));
+                                        return i < 0 ? categories.length : i;
+                                      };
                                       const list = billingCatalog.filter(
                                         (c) =>
                                           (activeCategory === "ALL" ||
@@ -5579,45 +5617,32 @@ export default function POSBilling() {
                                               .includes(catalogSearch.trim().toLowerCase()),
                                           ),
                                       );
+                                      list.sort((x, y) => rank(x) - rank(y));
                                       return list.length > 0 ? (
-                                        list.map((catItem) => {
+                                        list.map((catItem, idx) => {
+                                          const picked = catalogPicks.includes(catItem.id);
                                           return (
+                                            <Fragment key={catItem.id}>
+                                            {(idx === 0 || rank(list[idx - 1]) !== rank(catItem)) && (
+                                              <div className="sticky top-0 z-10 border-y border-black/10 bg-[#F3F7FF] px-4 py-1.5 text-[10px] font-black uppercase tracking-[0.15em] text-[#1E3A8A]">
+                                                {catItem.category || "General"}
+                                              </div>
+                                            )}
                                             <div
-                                              key={catItem.id}
-                                              className="w-full flex items-center border-b border-transparent last:border-0 hover:bg-[#FFFFFF] transition-colors"
+                                              className="w-full flex items-center border-b border-transparent last:border-0 hover:bg-[#F7F9FE] transition-colors"
                                             >
                                               <button
-                                                className="flex-1 text-left px-4 py-2.5 flex flex-col cursor-pointer"
-                                                onClick={() => {
-                                                  updateItem(
-                                                    item.id,
-                                                    "name",
-                                                    catItem.name,
-                                                  );
-                                                  updateItem(
-                                                    item.id,
-                                                    "desc",
-                                                    catItem.desc || "",
-                                                  );
-                                                  updateItem(
-                                                    item.id,
-                                                    "product_id",
-                                                    catItem.productId ||
-                                                      catItem.id,
-                                                  );
-                                                  if (
-                                                    catItem.price !== undefined
-                                                  ) {
-                                                    updateItem(
-                                                      item.id,
-                                                      "price",
-                                                      catItem.price,
-                                                    );
-                                                  }
-                                                  updateItem(item.id, "customerRate", Boolean(catItem.isCustomerRate));
-                                                  setActiveCatalogRowId(null);
-                                                }}
+                                                type="button"
+                                                role="checkbox"
+                                                aria-checked={picked}
+                                                className={`relative flex-1 text-left pl-12 pr-4 py-2.5 flex flex-col cursor-pointer ${picked ? "bg-[#2F6FED]/10" : ""}`}
+                                                onClick={() => toggleCatalogPick(catItem.id)}
                                               >
+                                                <span
+                                                  className={`absolute left-4 top-1/2 -translate-y-1/2 flex h-4 w-4 items-center justify-center rounded border text-[11px] font-black leading-none ${picked ? "border-[#1D4ED8] bg-[#1D4ED8] text-white" : "border-black/30 bg-white text-transparent"}`}
+                                                >
+                                                  ✓
+                                                </span>
                                                 <div className="flex justify-between items-center w-full">
                                                   <span className="text-xs font-bold text-[#000000]">
                                                     {catItem.name}
@@ -5682,6 +5707,7 @@ export default function POSBilling() {
                                                 </button>
                                               </div>
                                             </div>
+                                            </Fragment>
                                           );
                                         })
                                       ) : (
@@ -5703,6 +5729,27 @@ export default function POSBilling() {
                                         </div>
                                       );
                                     })()}
+                                  </div>
+                                  <div className="flex items-center gap-2 border-t border-black/10 bg-white p-2">
+                                    {catalogPicks.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setCatalogPicks([])}
+                                        className="px-3 py-2 rounded-md text-[10px] font-bold uppercase tracking-wider text-black/60 hover:text-black cursor-pointer"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={catalogPicks.length === 0}
+                                      onClick={() => addCatalogPicks(item.id)}
+                                      className="flex-1 rounded-md bg-[#1D4ED8] py-2 text-[10px] font-black uppercase tracking-wider text-white hover:bg-[#002A9A] disabled:cursor-not-allowed disabled:bg-gray-300 cursor-pointer"
+                                    >
+                                      {catalogPicks.length === 0
+                                        ? "Tick products to add"
+                                        : `Add ${catalogPicks.length} product${catalogPicks.length === 1 ? "" : "s"}`}
+                                    </button>
                                   </div>
                                 </div>
                               )}
