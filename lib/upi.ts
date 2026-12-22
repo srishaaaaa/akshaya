@@ -59,6 +59,12 @@ export const buildPayPageLink = (base: string, v: { amount: number; name?: strin
   const params = new URLSearchParams({ am: (Math.round((Number(v.amount) || 0) * 100) / 100).toFixed(2) });
   if (v.name && v.name.trim()) params.set('n', v.name.trim().slice(0, 40));
   if (v.note) params.set('tn', v.note.slice(0, 20));
+  // Payments started at the Wholesale counter go to the Wholesale UPI details.
+  try {
+    if (typeof window !== 'undefined' && localStorage.getItem('akshaya_sale_channel') === 'wholesale') params.set('ch', 'w');
+  } catch {
+    // ignore
+  }
   return `${base.replace(/\/+$/, '')}/pay?${params.toString()}`;
 };
 

@@ -43,3 +43,6 @@ CREATE POLICY "Allow all" ON public.customer_rates FOR ALL TO anon, authenticate
 -- 5. Everything except inventory is kept per counter: expenses and coupons too.
 ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS sale_channel TEXT NOT NULL DEFAULT 'retail';
 ALTER TABLE public.coupons  ADD COLUMN IF NOT EXISTS sale_channel TEXT NOT NULL DEFAULT 'retail';
+
+-- Birthday offers are kept separately for the Retail and Wholesale counters.
+ALTER TABLE public.birthday_offers ADD COLUMN IF NOT EXISTS sale_channel TEXT NOT NULL DEFAULT 'retail';

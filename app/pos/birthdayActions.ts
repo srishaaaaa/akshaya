@@ -118,24 +118,30 @@ export async function fetchBirthdayCustomers(
 
 export type BirthdayOffer = { id: number; label: string };
 
-export async function fetchBirthdayOffers(): Promise<BirthdayOffer[]> {
+type Channel = "retail" | "wholesale";
+const settingsRow = (channel: Channel) => (channel === "wholesale" ? 2 : 1);
+
+export async function fetchBirthdayOffers(channel: Channel = "retail"): Promise<BirthdayOffer[]> {
   if (!isSupabaseConfigured) return [];
   try {
-    const { data } = await supabase.from("birthday_offers").select("id, label").order("created_at", { ascending: true });
-    return (data || []).map((o: any) => ({ id: Number(o.id), label: String(o.label) }));
+    const { data, error } = await supabase.from("birthday_offers").select("*").order("created_at", { ascending: true });
+    if (error) throw error;
+    return (data || [])
+      .filter((o: any) => (o.sale_channel === "wholesale" ? "wholesale" : "retail") === channel)
+      .map((o: any) => ({ id: Number(o.id), label: String(o.label) }));
   } catch {
     return [];
   }
 }
 
-export async function saveBirthdayOffer(label: string, id?: number | null) {
+export async function saveBirthdayOffer(label: string, id?: number | null, channel: Channel = "retail") {
   if (!isSupabaseConfigured) return { success: false, error: "Database not configured" };
   const clean = label.trim();
   if (!clean) return { success: false, error: "Offer cannot be empty" };
   try {
     const q = id
       ? supabase.from("birthday_offers").update({ label: clean }).eq("id", id)
-      : supabase.from("birthday_offers").insert({ label: clean });
+      : supabase.from("birthday_offers").insert({ label: clean, sale_channel: channel });
     const { error } = await q;
     if (error) throw error;
     return { success: true };
@@ -155,20 +161,20 @@ export async function deleteBirthdayOffer(id: number) {
   }
 }
 
-export async function fetchBirthdayMessage(): Promise<string | null> {
+export async function fetchBirthdayMessage(channel: Channel = "retail"): Promise<string | null> {
   if (!isSupabaseConfigured) return null;
   try {
-    const { data } = await supabase.from("store_settings").select("birthday_message").eq("id", 1).maybeSingle();
+    const { data } = await supabase.from("store_settings").select("birthday_message").eq("id", settingsRow(channel)).maybeSingle();
     return data?.birthday_message || null;
   } catch {
     return null;
   }
 }
 
-export async function saveBirthdayMessage(message: string) {
+export async function saveBirthdayMessage(message: string, channel: Channel = "retail") {
   if (!isSupabaseConfigured) return { success: false, error: "Database not configured" };
   try {
-    const { error } = await supabase.from("store_settings").update({ birthday_message: message }).eq("id", 1);
+    const { error } = await supabase.from("store_settings").upsert({ id: settingsRow(channel), birthday_message: message });
     if (error) throw error;
     return { success: true };
   } catch (err: any) {

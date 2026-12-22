@@ -120,7 +120,7 @@ import { BarcodeRedirectDialog } from "@/app/components/barcode/BarcodeRedirectD
 import { useHardwareBarcodeScanner } from "@/lib/useHardwareBarcodeScanner";
 import { getCustomerProfile, saveCustomerBirthday } from "@/app/pos/birthdayActions";
 import InvoiceModal from "@/app/components/InvoiceModal";
-import PrintSettingsModal from "@/app/components/PrintSettingsModal";
+import PrintSettingsModal, { getStoredPrintPrefs } from "@/app/components/PrintSettingsModal";
 import { checkCoupon, adjustProductStock } from "@/app/pos/actions";
 import { BRAND_EN, BRAND_ADDRESS, BRAND_PHONE_DISPLAY, BRAND_LOGO, DEFAULT_SHOP_PROFILE, applyShopProfile, getShopProfile } from "@/lib/brand";
 import { applyShopTheme, readCachedCardColor } from "@/lib/shopTheme";
@@ -814,12 +814,7 @@ export default function POSBilling() {
   }, [activeTab, analyticsSubTab, analyticsGstFilter]);
 
   useEffect(() => {
-    const prefs = localStorage.getItem("mrblack_print_prefs") ?? localStorage.getItem("hm_boutique_print_prefs");
-    if (prefs) {
-      try {
-        setPrintPrefs(JSON.parse(prefs));
-      } catch (e) {}
-    }
+    setPrintPrefs(getStoredPrintPrefs());
 
     const auth =
       sessionStorage.getItem("pos_authorized") ||
@@ -1403,6 +1398,7 @@ export default function POSBilling() {
     // Each counter has its own shop profile and colour: show the cached copy now, then refresh it.
     applyShopProfile(getShopProfile(next), false, next);
     applyShopTheme(readCachedCardColor());
+    setPrintPrefs(getStoredPrintPrefs());
     setSaleChannelState(next);
     void syncShopProfiles(next)
       .then(() => setProfileVersion((v) => v + 1))

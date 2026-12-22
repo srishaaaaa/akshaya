@@ -3,7 +3,7 @@ const { chromium } = require('C:/freelance/HM-main/HM/node_modules/playwright');
 (async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
 
-  console.log('=== TEST SUITE: HM-BOUTIQUE PRINT PATHS & PUBLIC RECEIPT VERIFICATION ===');
+  console.log('=== TEST SUITE: AKSHAYA PRODUCTS PRINT PATHS & PUBLIC RECEIPT VERIFICATION ===');
 
   // Helper for intercepts
   const setupWindowPrintMock = async (page) => {

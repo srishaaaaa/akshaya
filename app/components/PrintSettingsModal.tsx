@@ -12,13 +12,26 @@ export interface PrintPrefs {
 }
 
 const DEFAULT_PREFS: PrintPrefs = { paper: "thermal", size: "80" };
-const PREFS_STORAGE_KEY = "mrblack_print_prefs";
-const LEGACY_PREFS_STORAGE_KEY = "hm_boutique_print_prefs"; // read once so saved settings carry over
+const OLD_PREFS_KEYS = ["mrblack_print_prefs", "hm_boutique_print_prefs"];
+const prefsKey = () => {
+  let channel = "retail";
+  try { channel = localStorage.getItem("akshaya_sale_channel") === "wholesale" ? "wholesale" : "retail"; } catch {}
+  return channel === "wholesale" ? "akshaya_print_prefs:wholesale" : "akshaya_print_prefs";
+};
+/** Moves print settings saved under the previous shop's keys to the Retail counter, then deletes the old keys. */
+function migrateOldPrefs() {
+  try {
+    const old = OLD_PREFS_KEYS.map(k => localStorage.getItem(k)).find(Boolean);
+    if (old && !localStorage.getItem("akshaya_print_prefs")) localStorage.setItem("akshaya_print_prefs", old);
+    OLD_PREFS_KEYS.forEach(k => localStorage.removeItem(k));
+  } catch {}
+}
 
 export function getStoredPrintPrefs(): PrintPrefs {
   if (typeof window === "undefined") return DEFAULT_PREFS;
   try {
-    const raw = localStorage.getItem(PREFS_STORAGE_KEY) ?? localStorage.getItem(LEGACY_PREFS_STORAGE_KEY);
+    migrateOldPrefs();
+    const raw = localStorage.getItem(prefsKey());
     if (raw) {
       const parsed = JSON.parse(raw);
       if (
@@ -35,7 +48,7 @@ export function getStoredPrintPrefs(): PrintPrefs {
 export function saveStoredPrintPrefs(prefs: PrintPrefs) {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    localStorage.setItem(prefsKey(), JSON.stringify(prefs));
   } catch (e) {}
 }
 

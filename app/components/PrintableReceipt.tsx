@@ -2,14 +2,9 @@
 
 import React from "react";
 import {
-  BRAND_EN,
-  BRAND_LOGO,
-  BRAND_ADDRESS,
-  BRAND_SUBTITLE,
-  BRAND_EMAIL,
   BRAND_GSTIN,
-  BRAND_PRIMARY_PHONE_DISPLAY,
-  BRAND_SECONDARY_PHONE_DISPLAY,
+  DEFAULT_SHOP_PROFILE,
+  getShopProfile,
   DEFAULT_INVOICE_TERMS,
 } from "@/lib/brand";
 import { formatINR } from "@/lib/money";
@@ -20,8 +15,8 @@ import { buildPaymentRows, paymentModeLabel, upiViaOf } from "@/lib/paymentRows"
  *  Thermal receipts never print a logo. */
 const PRINT_LOGO = "/logo-print.png";
 
-function PrintLogo({ className, fallback }: { className: string; fallback: React.ReactNode }) {
-  const sources = [PRINT_LOGO, BRAND_LOGO].filter((s, i, a) => s && a.indexOf(s) === i);
+function PrintLogo({ className, fallback, logo, alt }: { className: string; fallback: React.ReactNode; logo: string; alt: string }) {
+  const sources = [PRINT_LOGO, logo].filter((s, i, a) => s && a.indexOf(s) === i);
   const [idx, setIdx] = React.useState(0);
   const ref = React.useRef<HTMLImageElement>(null);
   // An image that failed before hydration never fires onError, so check it once mounted.
@@ -32,7 +27,7 @@ function PrintLogo({ className, fallback }: { className: string; fallback: React
   if (idx >= sources.length) return <>{fallback}</>;
   return (
     // eslint-disable-next-line @next/next/no-img-element
-    <img ref={ref} key={sources[idx]} src={sources[idx]} alt={BRAND_EN} className={className} onError={() => setIdx((i) => i + 1)} />
+    <img ref={ref} key={sources[idx]} src={sources[idx]} alt={alt} className={className} onError={() => setIdx((i) => i + 1)} />
   );
 }
 
@@ -83,6 +78,7 @@ export interface PrintableReceiptProps {
     invoice_no?: string;
     invoice_number?: string;
     invoiceNo?: string;
+    sale_channel?: string | null;
     items?: PrintableReceiptItem[];
   };
   paper?: string;
@@ -90,6 +86,16 @@ export interface PrintableReceiptProps {
 }
 
 export default function PrintableReceipt({ order, paper, size }: PrintableReceiptProps) {
+  // Each bill prints the shop profile of the counter it was billed at (Retail or Wholesale).
+  const billNo = String(order.invoice_no || order.invoice_number || order.invoiceNo || order.id || "");
+  const shop = getShopProfile(order.sale_channel === "wholesale" || /^WS-/i.test(billNo) ? "wholesale" : "retail");
+  const BRAND_EN = shop.name || DEFAULT_SHOP_PROFILE.name;
+  const BRAND_SUBTITLE = shop.businessType || "";
+  const BRAND_ADDRESS = shop.address || "";
+  const BRAND_EMAIL = shop.email || "";
+  const BRAND_LOGO = shop.logoUrl || "";
+  const BRAND_PRIMARY_PHONE_DISPLAY = shop.phone || "";
+  const BRAND_SECONDARY_PHONE_DISPLAY = shop.shopContact || shop.phone || "";
   // Thermal: measure the slip so the printed page is exactly one strip of roll, not an A4 sheet.
   const thermalRef = React.useRef<HTMLDivElement>(null);
   const [rollMm, setRollMm] = React.useState(0);
@@ -239,6 +245,8 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
         {/* Shop header */}
         <div className="text-center">
           <PrintLogo
+            logo={BRAND_LOGO}
+            alt={BRAND_EN}
             className="mx-auto mb-1 block h-auto max-h-[20mm] w-[70%] object-contain"
             fallback={<h1 className="text-[1.5em] font-black uppercase tracking-tight">{BRAND_EN}</h1>}
           />
@@ -423,6 +431,8 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
       {/* Logo, name, tagline, address */}
       <div className="mt-2 text-center">
         <PrintLogo
+            logo={BRAND_LOGO}
+            alt={BRAND_EN}
           className="mx-auto block h-16 sm:h-20 w-auto max-w-[320px] object-contain"
           fallback={
             <h1 className="text-2xl font-black tracking-tight uppercase" style={{ color: INK }}>

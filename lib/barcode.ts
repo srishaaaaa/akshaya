@@ -50,11 +50,11 @@ export const DEFAULT_BARCODE_SETTINGS: BarcodeSettings = {
   showDiscount: false,
 }
 
-const SETTINGS_KEY = 'mrblack_barcode_settings'
-const LEGACY_SETTINGS_KEY = 'ul_legacy1_barcode_settings'
+const SETTINGS_KEY = 'akshaya_barcode_settings'
+const LEGACY_SETTINGS_KEY = 'mrblack_barcode_settings' // previous shop's key, read once
 const OLD_LEGACY_SETTINGS_KEY = 'ul_legacy2_barcode_settings'
-const CUSTOM_SIZES_KEY = 'mrblack_custom_label_sizes'
-const LEGACY_CUSTOM_SIZES_KEY = 'ul_legacy1_custom_label_sizes'
+const CUSTOM_SIZES_KEY = 'akshaya_custom_label_sizes'
+const LEGACY_CUSTOM_SIZES_KEY = 'mrblack_custom_label_sizes' // previous shop's key, read once
 const OLD_LEGACY_CUSTOM_SIZES_KEY = 'ul_legacy2_custom_label_sizes'
 
 export function getStoredBarcodeSettings(): BarcodeSettings {

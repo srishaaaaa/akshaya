@@ -47,7 +47,7 @@ async function runAcceptanceTests() {
     deposit_id: depId,
     customer_name: 'Test Advance Customer',
     phone: '9876543210',
-    product_name: 'Shirt Stitching',
+    product_name: 'Peeled Garlic',
     total_amount: 5000,
     deposit_amount: 1000,
     expected_delivery_date: '2026-10-15',

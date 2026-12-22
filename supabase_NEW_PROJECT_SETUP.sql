@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS public.categories (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- B3. Products / services sold at the counter (course patterns, stitching, items)
+-- B3. Products / services sold at the counter (garlic and small onion, sold per kg)
 CREATE TABLE IF NOT EXISTS public.products (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   sku             TEXT UNIQUE,
@@ -602,7 +602,7 @@ ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS upi_message     TEXT;
 -- matching the other tables the POS reads/writes with the anon key.)
 --
 -- One row per saved bill (invoice or advance order); `items` holds the
--- measurements of every billed line. Measurements are for the tailor only
+-- measurements of every billed line. Measurements are not used by Akshaya Products
 -- and are never printed on receipts / PDFs.
 -- ============================================================
 

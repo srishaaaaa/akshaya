@@ -166,16 +166,16 @@ export default function Birthdays({ channel = "retail" }: { channel?: "retail" |
   }, [channel]);
 
   const loadOffers = useCallback(async () => {
-    const list = await fetchBirthdayOffers();
+    const list = await fetchBirthdayOffers(channel);
     setOffers(list);
     setOfferId(cur => (cur && list.some(o => o.id === cur) ? cur : list[0]?.id ?? null));
-  }, []);
+  }, [channel]);
 
   useEffect(() => {
     void loadCustomers();
     void loadOffers();
-    fetchBirthdayMessage().then(m => { if (m) { setMessage(m); setSavedMessage(m); } });
-  }, [loadCustomers, loadOffers]);
+    fetchBirthdayMessage(channel).then(m => { if (m) { setMessage(m); setSavedMessage(m); } });
+  }, [loadCustomers, loadOffers, channel]);
 
   const withBirthday = useMemo(() => customers.filter(c => c.birth_date), [customers]);
   const withoutBirthday = useMemo(
@@ -217,7 +217,7 @@ export default function Birthdays({ channel = "retail" }: { channel?: "retail" |
 
   const saveOffer = async () => {
     if (!offerEdit) return;
-    const res = await saveBirthdayOffer(offerEdit.label, offerEdit.id);
+    const res = await saveBirthdayOffer(offerEdit.label, offerEdit.id, channel);
     if (!res.success) return flash(res.error || 'Failed to save offer');
     setOfferEdit(null);
     await loadOffers();
@@ -231,7 +231,7 @@ export default function Birthdays({ channel = "retail" }: { channel?: "retail" |
   };
 
   const saveMsg = async () => {
-    const res = await saveBirthdayMessage(message);
+    const res = await saveBirthdayMessage(message, channel);
     if (!res.success) return flash(res.error || 'Failed to save message');
     setSavedMessage(message);
     flash('Message saved');
