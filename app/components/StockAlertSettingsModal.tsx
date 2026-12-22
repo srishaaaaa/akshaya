@@ -98,7 +98,7 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
           {toggle(alarm, setAlarm, "Low-stock alarm", "A pop-up when a product or size is at or below its alert limit.")}
           {toggle(sound, setSound, "Alarm sound", "Beeps every few seconds until someone acknowledges the alarm.")}
           <label className="block">
-            <span className="block text-[9px] font-black uppercase tracking-wider text-black mb-1.5">Default low-stock limit (units)</span>
+            <span className="block text-[9px] font-black uppercase tracking-wider text-black mb-1.5">Default low-stock limit (Kg)</span>
             <input
               type="number"
               min={0}

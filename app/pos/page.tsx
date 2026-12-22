@@ -3541,8 +3541,8 @@ export default function POSBilling() {
     ];
 
     const blob = buildXlsxMulti([
-      { sheetName: "Product Summary", headers: ["Rank", "Product", "Qty Sold", "No. of Bills", "Avg Rate (₹)", "Revenue (₹)", "Share"], rows: summaryRows, widths: [7, 34, 11, 13, 14, 16, 9] },
-      { sheetName: "Product Lines", headers: ["#", "Bill No", "Date", "Customer", "Phone", "Product", "Qty", "Rate (₹)", "Line Amount (₹)", "Bill Type", "Payment Mode"], rows: lineRows, widths: [6, 22, 14, 20, 14, 30, 7, 12, 16, 14, 14] },
+      { sheetName: "Product Summary", headers: ["Rank", "Product", "Weight Sold (Kg)", "No. of Bills", "Avg Rate / Kg (₹)", "Revenue (₹)", "Share"], rows: summaryRows, widths: [7, 34, 11, 13, 14, 16, 9] },
+      { sheetName: "Product Lines", headers: ["#", "Bill No", "Date", "Customer", "Phone", "Product", "Weight (Kg)", "Rate / Kg (₹)", "Line Amount (₹)", "Bill Type", "Payment Mode"], rows: lineRows, widths: [6, 22, 14, 20, 14, 30, 7, 12, 16, 14, 14] },
       {
         sheetName: "Bills",
         headers: ["Bill No", "Date", "Customer", "Phone", "Bill Type", "Kind", "Subtotal (₹)", "Manual Discount (₹)", "Discount %", "Coupon Discount (₹)", "Coupon Code", "GST Mode", "Taxable (₹)", "GST %", "GST (₹)", "CGST (₹)", "SGST (₹)", "Delivery (₹)", "Bill Total (₹)", "Payment Mode", "Cash (₹)", "GPay (₹)", "Card (₹)", "Status", "Advance Paid Earlier (₹)", "Credit Paid On"],
@@ -4080,7 +4080,7 @@ export default function POSBilling() {
     const blob = buildXlsxMulti([
       {
         sheetName: "Products",
-        headers: ["#", "Product Name", "Size / Colour", "Category", "Description", "Barcode", "Selling Price (₹)", "Cost Price (₹)", "Stock", "Low Stock Alert", "Status", "Stock Value (₹)", "Stock Cost (₹)", "Billing Panel"],
+        headers: ["#", "Product Name", "Grade / Pack", "Category", "Description", "Barcode", "Retail Rate / Kg (₹)", "Cost / Kg (₹)", "Stock (Kg)", "Low Stock Alert (Kg)", "Status", "Stock Value (₹)", "Stock Cost (₹)", "Billing Panel"],
         rows: productRows,
         widths: [5, 30, 18, 16, 30, 18, 17, 15, 9, 16, 14, 16, 15, 14],
       },
@@ -4294,7 +4294,7 @@ export default function POSBilling() {
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g., Formal Shirt / Slim Fit Trouser"
+                      placeholder="e.g., Peeled Garlic / Whole Small Onion"
                       className={`${pfInput} font-bold`}
                       value={newCatName}
                       onChange={(e) => setNewCatName(e.target.value)}
@@ -4306,7 +4306,7 @@ export default function POSBilling() {
                     <input
                       type="text"
                       list="catalog-category-list"
-                      placeholder="e.g., Shirts, Trousers"
+                      placeholder="e.g., Garlic, Onion"
                       className={pfInput}
                       value={newCatCategory}
                       onChange={(e) => setNewCatCategory(e.target.value)}
@@ -4322,7 +4322,7 @@ export default function POSBilling() {
                     <label className={pfLabel}>Description / Notes</label>
                     <input
                       type="text"
-                      placeholder="e.g., Pure Linen, Navy Blue"
+                      placeholder="e.g., Ooty garlic, medium size, cleaned"
                       className={pfInput}
                       value={newCatDesc}
                       onChange={(e) => setNewCatDesc(e.target.value)}
@@ -4334,7 +4334,7 @@ export default function POSBilling() {
 
               {/* 2. Pricing & stock */}
               <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
-                {section("2", "Pricing & Stock", newCatHasVariants ? "With variants, price and cost are set for each size / colour below" : "Cost price is for your records only — never used in billing")}
+                {section("2", "Pricing & Stock", newCatHasVariants ? "With grades / packs, rate and cost per kg are set for each one below" : "Cost price is for your records only — never used in billing")}
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   <div className={newCatHasVariants ? "opacity-60" : ""}>
                     <label className={pfLabel}>
@@ -4349,7 +4349,7 @@ export default function POSBilling() {
                     {numInput(newCatWholesale, setNewCatWholesale, { float: true, placeholder: "Same as retail" })}
                   </div>
                   <div className={newCatHasVariants ? "opacity-60" : ""}>
-                    <label className={pfLabel}>Cost Price (₹)</label>
+                    <label className={pfLabel}>Cost Price / Kg (₹)</label>
                     {newCatHasVariants
                       ? numInput("", () => {}, { float: true, disabled: true, placeholder: "Per variant" })
                       : numInput(newCatCost, setNewCatCost, { float: true })}
@@ -4366,7 +4366,7 @@ export default function POSBilling() {
                     )}
                   </div>
                   <div className={newCatHasVariants ? "opacity-60" : ""}>
-                    <label className={pfLabel}>Low Stock Alert</label>
+                    <label className={pfLabel}>Low Stock Alert (Kg)</label>
                     {newCatHasVariants
                       ? numInput("", () => {}, { disabled: true, placeholder: "Per variant" })
                       : numInput(newCatLowStock, setNewCatLowStock, { placeholder: String(shopPrefs.defaultStockLimit || 0) })}
@@ -4382,7 +4382,7 @@ export default function POSBilling() {
               {/* 3. Variants */}
               <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
                 <div className="flex items-start justify-between gap-3">
-                  {section("3", "Variants", "Sizes (S, M, L, XL), colours or SKUs")}
+                  {section("3", "Grades / Packs", "Grades or pack sizes, e.g. Premium, Medium, 5 Kg bag, 25 Kg bag")}
                   <button
                     type="button"
                     role="switch"
@@ -4398,7 +4398,7 @@ export default function POSBilling() {
                   <div className="space-y-3">
                     <div className="rounded-xl border border-black/5 bg-[#F7F9FE] p-3 space-y-2">
                       <div className="hidden sm:grid grid-cols-[1.4fr_0.9fr_0.9fr_0.8fr_0.9fr_auto] gap-2 px-1">
-                        {["Variant", "Price (₹)", "Cost (₹)", "Stock", "Low Stock Alert"].map((h) => (
+                        {["Grade / Pack", "Rate / Kg (₹)", "Cost / Kg (₹)", "Stock (Kg)", "Low Stock Alert (Kg)"].map((h) => (
                           <span key={h} className="text-[9px] font-black text-black uppercase tracking-wider">
                             {h}
                           </span>
@@ -6581,7 +6581,7 @@ export default function POSBilling() {
                       <div key={it.id} className="flex justify-between items-center p-2.5 text-xs">
                         <div>
                           <p className="font-bold text-black">{it.snapshot_name}</p>
-                          <p className="text-[10px] text-[#3B4A6B]">Qty: {it.quantity} × ₹{Number(it.snapshot_price).toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
+                          <p className="text-[10px] text-[#3B4A6B]">{it.quantity} kg × ₹{Number(it.snapshot_price).toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
                         </div>
                         <p className="font-black text-black">₹{(Number(it.snapshot_price) * it.quantity).toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
                       </div>
@@ -9272,7 +9272,7 @@ export default function POSBilling() {
           const value = stockable.reduce((n, p) => n + productStockValue(p), 0);
           const cards = [
             { label: "Products", value: String(inventoryProducts.length), sub: `${categories.length} categories`, Icon: Boxes, tile: "bg-[#2F6FED]/15 text-[#1E3A8A]" },
-            { label: "Units In Stock", value: units.toLocaleString("en-IN"), sub: "Across all products", Icon: Package, tile: "bg-[#DBEAFE] text-[#2563EB]" },
+            { label: "Kg In Stock", value: `${units.toLocaleString("en-IN", { maximumFractionDigits: 3 })} kg`, sub: "Across all products", Icon: Package, tile: "bg-[#DBEAFE] text-[#2563EB]" },
             { label: "Stock Value", value: `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`, sub: "At selling price", Icon: IndianRupee, tile: "bg-[#DCFCE7] text-[#16A34A]" },
             { label: "Need Restock", value: String(lowStockProducts.length), sub: outOfStockCount > 0 ? `${outOfStockCount} out of stock` : "Low or out of stock", Icon: AlertTriangle, tile: "bg-[#FEE2E2] text-[#DC2626]" },
           ];
@@ -9604,7 +9604,7 @@ export default function POSBilling() {
                                 {isService ? (
                                   <span className="text-xs font-bold text-black/40">—</span>
                                 ) : p.variants && p.variants.length > 0 ? (
-                                  <span title="See each size / colour in the variant rows" className="inline-block rounded-lg border border-[#2F6FED]/40 bg-[#EEF4FF] px-2 py-1 text-[10px] font-black uppercase tracking-wider text-[#1E3A8A]">Variant</span>
+                                  <span title="See each grade / pack in the rows below" className="inline-block rounded-lg border border-[#2F6FED]/40 bg-[#EEF4FF] px-2 py-1 text-[10px] font-black uppercase tracking-wider text-[#1E3A8A]">Variant</span>
                                 ) : (
                                   <div className="flex flex-col items-end">
                                     <span className={`inline-flex items-center gap-1.5 text-base font-black ${stock <= 0 ? "text-[#DC2626]" : low ? "text-[#B45309]" : "text-black"}`}>
@@ -9648,7 +9648,7 @@ export default function POSBilling() {
                               </td>
                               <td className="px-4 py-3.5 text-right text-sm font-black text-black">
                                 {p.variants && p.variants.length > 0
-                                  ? <span title="See each size / colour in the variant rows" className="inline-block rounded-lg border border-[#2F6FED]/40 bg-[#EEF4FF] px-2 py-1 text-[10px] font-black uppercase tracking-wider text-[#1E3A8A]">Variant</span>
+                                  ? <span title="See each grade / pack in the rows below" className="inline-block rounded-lg border border-[#2F6FED]/40 bg-[#EEF4FF] px-2 py-1 text-[10px] font-black uppercase tracking-wider text-[#1E3A8A]">Variant</span>
                                   : `₹${productStockValue(p).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`}
                               </td>
                               <td className="px-4 py-3.5">
@@ -9761,7 +9761,7 @@ export default function POSBilling() {
                                       </div>
                                     </td>
                                     <td className="px-4 py-2.5">
-                                      <span className="text-[9px] font-black uppercase tracking-wider text-black/35">Variant</span>
+                                      <span className="text-[9px] font-black uppercase tracking-wider text-black/35">Grade / Pack</span>
                                     </td>
                                     <td className="px-4 py-2.5 text-right">
                                       <div className="flex flex-col items-end">

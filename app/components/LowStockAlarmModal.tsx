@@ -96,7 +96,7 @@ export default function LowStockAlarmModal({ items, onAcknowledge, sound = true 
                 </div>
                 <div className="shrink-0 text-right">
                   <span className={`inline-block px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${item.stock <= 0 ? 'bg-red-600 text-white' : 'bg-orange-100 text-orange-700'}`}>
-                    {item.stock} in stock
+                    {item.stock} kg in stock
                   </span>
                   <p className="text-[10px] text-[#9CA3AF] mt-1">Alert limit: {item.alertLimit}</p>
                 </div>

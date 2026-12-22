@@ -144,23 +144,23 @@ export default function StockMovements({ products = [] }: { products?: SnapshotP
   const exportMovements = () =>
     downloadCsv(
       `stock-movements-${today()}.csv`,
-      ['Date & Time', 'Product', 'Type', 'Change', 'Stock Before', 'Stock After', 'Reference', 'Note'],
+      ['Date & Time', 'Product', 'Type', 'Change (Kg)', 'Stock Before (Kg)', 'Stock After (Kg)', 'Reference', 'Note'],
       visible.map(r => [fmtDateTime(r.created_at), r.product_name, TYPE_META[r.type].label, r.adjustment, r.old_quantity, r.new_quantity, r.reference_id, r.note]),
     );
 
   const exportSnapshot = () =>
     downloadCsv(
       `stock-snapshot-${today()}.csv`,
-      ['Product', 'SKU', 'Category', 'Stock', 'Low Stock Alert', 'Status'],
+      ['Product', 'SKU', 'Category', 'Stock (Kg)', 'Low Stock Alert (Kg)', 'Status'],
       products.map(p => [p.name, p.sku, p.category, p.stock, p.alertAt, p.stock <= 0 ? 'Out of stock' : p.alertAt !== undefined && p.stock <= p.alertAt ? 'Low stock' : 'In stock']),
     );
 
-  const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
+  const signed = (v: number) => { const n = Math.round(v * 1000) / 1000; return n > 0 ? `+${n}` : String(n); };
 
   const cards = [
     { label: 'Incoming Stock', value: signed(stats.incoming), Icon: PackagePlus, box: 'bg-emerald-50 text-emerald-600 border-emerald-200', text: 'text-emerald-700' },
-    { label: 'Units Sold (POS)', value: String(stats.sold), Icon: ShoppingCart, box: 'bg-white text-shop border-[#2F6FED]/25', text: 'text-shop' },
-    { label: 'Lost / Damaged', value: String(stats.lost), Icon: AlertCircle, box: 'bg-orange-50 text-orange-600 border-orange-200', text: 'text-orange-600' },
+    { label: 'Kg Sold (POS)', value: String(Math.round(stats.sold * 1000) / 1000), Icon: ShoppingCart, box: 'bg-white text-shop border-[#2F6FED]/25', text: 'text-shop' },
+    { label: 'Lost / Damaged', value: String(Math.round(stats.lost * 1000) / 1000), Icon: AlertCircle, box: 'bg-orange-50 text-orange-600 border-orange-200', text: 'text-orange-600' },
     { label: 'Net Stock Change', value: signed(stats.net), Icon: stats.net < 0 ? TrendingDown : TrendingUp, box: 'bg-[#1D4ED8] text-white border-[#1D4ED8]', text: 'text-[#111111]' },
   ];
 
@@ -220,7 +220,7 @@ export default function StockMovements({ products = [] }: { products?: SnapshotP
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-gray-800">{c.label}</p>
               <p className={`text-xl font-black ${c.text}`}>
-                {c.value} <span className="text-sm font-bold">Units</span>
+                {c.value} <span className="text-sm font-bold">Kg</span>
               </p>
             </div>
           </div>
@@ -252,8 +252,8 @@ export default function StockMovements({ products = [] }: { products?: SnapshotP
                 <th className="px-4 py-3">Date &amp; Time</th>
                 <th className="px-4 py-3">Product</th>
                 <th className="px-4 py-3">Type</th>
-                <th className="px-4 py-3 text-right">Change</th>
-                <th className="px-4 py-3 text-right">Stock Level</th>
+                <th className="px-4 py-3 text-right">Change (Kg)</th>
+                <th className="px-4 py-3 text-right">Stock Level (Kg)</th>
                 <th className="px-4 py-3">Reference / Note</th>
               </tr>
             </thead>

@@ -45,10 +45,10 @@ const TYPES: {
   verb: string;
   placeholder: string;
 }[] = [
-  { type: 'RESTOCK', label: 'Restock', hint: '+ Add', hintClass: 'text-emerald-600', icon: Plus, iconClass: 'text-shop', verb: 'Quantity to add', placeholder: 'e.g. Received new stock shipment' },
-  { type: 'RETURN', label: 'Return', hint: '+ Add', hintClass: 'text-emerald-600', icon: Undo2, iconClass: 'text-blue-600', verb: 'Quantity returned', placeholder: 'e.g. Customer returned unused item' },
-  { type: 'DAMAGE', label: 'Loss / Dmg', hint: '− Deduct', hintClass: 'text-[#DC2626]', icon: Minus, iconClass: 'text-[#DC2626]', verb: 'Quantity to deduct', placeholder: 'e.g. Spoiled or sprouted stock' },
-  { type: 'CORRECTION', label: 'Reconcile', hint: 'Exact Set', hintClass: 'text-amber-600', icon: Target, iconClass: 'text-amber-600', verb: 'Exact stock count', placeholder: 'e.g. Monthly shelf count' },
+  { type: 'RESTOCK', label: 'Restock', hint: '+ Add', hintClass: 'text-emerald-600', icon: Plus, iconClass: 'text-shop', verb: 'Kg to add', placeholder: 'e.g. Received 50 kg from supplier' },
+  { type: 'RETURN', label: 'Return', hint: '+ Add', hintClass: 'text-emerald-600', icon: Undo2, iconClass: 'text-blue-600', verb: 'Kg returned', placeholder: 'e.g. Customer returned unsold bag' },
+  { type: 'DAMAGE', label: 'Loss / Dmg', hint: '− Deduct', hintClass: 'text-[#DC2626]', icon: Minus, iconClass: 'text-[#DC2626]', verb: 'Kg to deduct', placeholder: 'e.g. Spoiled or sprouted stock' },
+  { type: 'CORRECTION', label: 'Reconcile', hint: 'Exact Set', hintClass: 'text-amber-600', icon: Target, iconClass: 'text-amber-600', verb: 'Exact stock (Kg)', placeholder: 'e.g. Weighed in godown today' },
 ];
 
 const QUICK = [1, 5, 10, 25, 50, 100];
@@ -95,7 +95,7 @@ export default function StockAdjustmentModal({
 
   const handleSave = async () => {
     if (qty === '' || qty < 0) {
-      setError('Please enter a quantity.');
+      setError('Please enter the weight in kg.');
       return;
     }
     if (netChange === 0) {
@@ -173,7 +173,7 @@ export default function StockAdjustmentModal({
                 {variant ? `${variant.name} stock` : 'Current Stock'}
               </p>
               <p className="text-2xl font-black text-black mt-0.5">
-                {currentStock} <span className="text-[10px] font-semibold text-gray-500">units</span>
+                {currentStock} <span className="text-[10px] font-semibold text-gray-500">kg</span>
               </p>
             </div>
           </div>
@@ -293,9 +293,9 @@ export default function StockAdjustmentModal({
           {/* Summary */}
           <div className="px-3.5 py-2.5 bg-white border border-black/10 rounded-xl flex items-center justify-between text-xs">
             <span className="font-semibold text-gray-700">
-              Current: <strong className="text-black">{currentStock}</strong>
+              Current: <strong className="text-black">{currentStock} kg</strong>
               <span className="mx-1.5 text-gray-400">→</span>
-              New Stock: <strong className="text-[#1D4ED8]">{newStock}</strong> units
+              New Stock: <strong className="text-[#1D4ED8]">{Math.round(newStock * 1000) / 1000}</strong> kg
             </span>
             <span
               className={`font-black ${

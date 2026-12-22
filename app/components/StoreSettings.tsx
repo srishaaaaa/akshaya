@@ -671,7 +671,7 @@ export default function StoreSettings({ productsCount = 221, categoriesList = []
                   </button>
                 </div>
               ))}
-              <Field label="Default low-stock limit (units)" error={errors.defaultStockLimit}>
+              <Field label="Default low-stock limit (Kg)" error={errors.defaultStockLimit}>
                 <input
                   type="number"
                   min={0}
