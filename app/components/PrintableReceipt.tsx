@@ -242,15 +242,9 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
           }
         `}</style>
 
-        {/* Shop header */}
+        {/* Shop header (thermal receipts print the shop name, never a logo) */}
         <div className="text-center">
-          <PrintLogo
-            logo={BRAND_LOGO}
-            alt={BRAND_EN}
-            className="mx-auto mb-1 block h-auto max-h-[20mm] w-[70%] object-contain"
-            fallback={<h1 className="text-[1.5em] font-black uppercase tracking-tight">{BRAND_EN}</h1>}
-          />
-          {BRAND_SUBTITLE && <p className="font-bold">{BRAND_SUBTITLE}</p>}
+          <h1 className="text-[1.5em] font-black uppercase tracking-tight">{BRAND_EN}</h1>
           {BRAND_ADDRESS && <p className="text-[0.92em] leading-tight">{BRAND_ADDRESS}</p>}
           {(BRAND_SECONDARY_PHONE_DISPLAY || BRAND_PRIMARY_PHONE_DISPLAY) && (
             <p className="text-[0.92em] leading-tight">
@@ -266,10 +260,10 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
         {line}
 
         {/* Bill details */}
-        {row(`No: ${displayInvoiceId}`, "")}
+        {row(`Bill No: ${displayInvoiceId}`, "")}
         {row(`Date: ${date}`, time)}
         <p className="break-words">
-          M/s. {order.customer_name?.trim() || "Cash Customer"}
+          Name: {order.customer_name?.trim() || "Walk-in"}
           {order.customer_phone ? ` · ${order.customer_phone}` : ""}
         </p>
 
@@ -284,10 +278,10 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
           </colgroup>
           <thead>
             <tr className="font-black">
-              <th className="text-left font-black">Particulars</th>
-              <th className="text-center font-black">Kg</th>
-              <th className="text-right font-black">Rate/Kg</th>
-              <th className="text-right font-black">Rs.</th>
+              <th className="text-left font-black">Item</th>
+              <th className="text-center font-black">Qty</th>
+              <th className="text-right font-black">Rate</th>
+              <th className="text-right font-black">Amount</th>
             </tr>
             <tr><td colSpan={4}>{line}</td></tr>
           </thead>
@@ -295,7 +289,7 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
             {lines.map((l, i) => (
               <tr key={i} className="align-top">
                 <td className="break-words pr-1 py-0.5">{l.name}</td>
-                <td className="text-center tabular-nums py-0.5">{l.qty.toFixed(3)}</td>
+                <td className="text-center tabular-nums py-0.5">{Math.round(l.qty * 1000) / 1000}</td>
                 <td className="text-right tabular-nums py-0.5">{num(l.unitPrice)}</td>
                 <td className="text-right tabular-nums py-0.5">{num(l.unitPrice * l.qty)}</td>
               </tr>
@@ -303,7 +297,7 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
           </tbody>
         </table>
         {line}
-        {row(`Items: ${lines.length}   Kg: ${itemCount.toFixed(3)}`, money(totals.subtotal))}
+        {row(`Items: ${lines.length}   Qty: ${Math.round(itemCount * 1000) / 1000}`, money(totals.subtotal))}
         {totals.manualDiscount > 0 && row(`Discount${totals.discountType === "PERCENT" && totals.discountValue > 0 ? ` (${totals.discountValue}%)` : ""}`, `-${money(totals.manualDiscount)}`)}
         {totals.couponDiscount > 0 && row(`Coupon${(order as any).coupon_code ? ` ${(order as any).coupon_code}` : ""}`, `-${money(totals.couponDiscount)}`)}
         {totals.discount > 0 && totals.manualDiscount === 0 && totals.couponDiscount === 0 && row("Discount", `-${money(totals.discount)}`)}
@@ -316,7 +310,7 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
         {totals.deliveryFee > 0 && row("Delivery", money(totals.deliveryFee))}
 
         {dbl}
-        {row(totals.gstAmount > 0 ? (totals.taxMode === "exclusive" ? "GRAND TOTAL (GST added)" : "GRAND TOTAL (incl. GST)") : "GRAND TOTAL", money(totals.grandTotal), "text-[1.35em] font-black")}
+        {row(totals.gstAmount > 0 ? (totals.taxMode === "exclusive" ? "TOTAL (GST added)" : "TOTAL (incl. GST)") : "TOTAL", money(totals.grandTotal), "text-[1.35em] font-black")}
         {dbl}
 
         {/* Payment */}
@@ -329,16 +323,9 @@ export default function PrintableReceipt({ order, paper, size }: PrintableReceip
 
         {line}
         <div className="text-center">
-          {DEFAULT_INVOICE_TERMS.map((term, idx) => (
-            <p key={idx}>{term}</p>
-          ))}
+          <p className="font-bold">thank you — come again</p>
         </div>
-        <p className="text-right font-bold mt-2">for {BRAND_EN.toUpperCase()}</p>
-        <div className="mt-6 flex justify-between text-[0.9em]">
-          <span>Buyer&apos;s Signature</span>
-          <span>Authorised Signatory</span>
-        </div>
-        <p className="text-center mt-2">* * *</p>
+        <p className="text-center mt-1">* * *</p>
       </div>
     );
   }

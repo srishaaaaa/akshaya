@@ -1595,7 +1595,7 @@ export default function POSBilling() {
             name: v.name.trim(),
             price: v.price.trim() === "" ? null : Number(v.price),
             cost: v.cost.trim() === "" ? null : Number(v.cost),
-            stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+            stock: Math.max(0, Math.round((Number(v.stock) || 0) * 1000) / 1000),
             barcode: v.barcode.trim() || null,
             lowStockAlert: Number(v.alert) > 0 ? Math.floor(Number(v.alert)) : null,
           }))
@@ -4489,14 +4489,15 @@ export default function POSBilling() {
                               <input
                                 type="number"
                                 min="0"
+                                step="0.001"
                                 aria-label="Variant stock"
-                                placeholder="0"
+                                placeholder="0.000"
                                 className={`${pfInput} font-bold pr-6 ${state === "out" ? "!border-[#DC2626]/50 !bg-[#FEF2F2]" : state === "low" ? "!border-[#F59E0B]/60 !bg-[#FFFBEB]" : ""}`}
                                 value={v.stock}
                                 onWheel={(e) => e.currentTarget.blur()}
                                 onChange={(e) =>
                                   updateVariantDraft(v.id, {
-                                    stock: e.target.value === "" ? "" : parseInt(e.target.value, 10),
+                                    stock: e.target.value === "" ? "" : parseFloat(e.target.value),
                                   })
                                 }
                               />

@@ -49,7 +49,7 @@ const parseVariants = (raw: unknown): ProductVariant[] => {
       name: String(v.name).trim(),
       price: v.price === null || v.price === undefined || v.price === '' ? null : Number(v.price),
       cost: v.cost === null || v.cost === undefined || v.cost === '' ? null : Number(v.cost),
-      stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+      stock: Math.max(0, Math.round((Number(v.stock) || 0) * 1000) / 1000),
       barcode: v.barcode ? String(v.barcode).trim() || null : null,
       lowStockAlert: Number(v.lowStockAlert) > 0 ? Math.floor(Number(v.lowStockAlert)) : null,
     }));
@@ -802,7 +802,7 @@ export const dbStore = {
     const variant = variants.find((v) => v.id === input.variantId);
     if (!variant) throw new Error('That variant no longer exists — refresh and try again.');
     const before = variant.stock;
-    variant.stock = Math.max(0, Math.floor(Number(input.newStock) || 0));
+    variant.stock = Math.max(0, Math.round((Number(input.newStock) || 0) * 1000) / 1000);
     const total = variants.reduce((sum, v) => sum + v.stock, 0);
     const { error: upErr } = await supabase
       .from('products')
@@ -1525,7 +1525,7 @@ export const dbStore = {
                   );
                   const variantBefore = soldVariant ? soldVariant.stock : 0;
                   if (soldVariant) {
-                    soldVariant.stock = Math.max(0, soldVariant.stock - item.qty);
+                    soldVariant.stock = Math.max(0, Math.round((soldVariant.stock - Number(item.qty)) * 1000) / 1000);
                     newQty = variants.reduce((sum, v) => sum + v.stock, 0);
                     update.variants = variants;
                   }
