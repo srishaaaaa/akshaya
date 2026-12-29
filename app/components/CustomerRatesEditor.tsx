@@ -168,8 +168,9 @@ export default function CustomerRatesEditor({
     }
   };
 
+  const FINDER_LIMIT = 50;
   const input =
-    "w-full rounded-lg border border-black/10 bg-white px-3 py-2 text-xs font-semibold text-black outline-none focus:border-[#2F6FED] focus:ring-2 focus:ring-[#2F6FED]/20";
+    "h-10 w-full rounded-lg border border-black/10 bg-white px-3 text-xs font-semibold text-black outline-none focus:border-[#2F6FED] focus:ring-2 focus:ring-[#2F6FED]/20";
 
   return (
     <div className="space-y-3">
@@ -214,7 +215,7 @@ export default function CustomerRatesEditor({
             {finderList.length === 0 ? (
               <p className="px-3 py-3 text-center text-[11px] font-semibold text-black/45">No customers match. Type a new mobile number below.</p>
             ) : (
-              finderList.slice(0, 50).map((c) => {
+              finderList.slice(0, FINDER_LIMIT).map((c) => {
                 const key = phoneKey(c.phone);
                 const pid = productId || pickedProduct;
                 const bought = pid ? c.products?.[pid] : undefined;
@@ -250,15 +251,20 @@ export default function CustomerRatesEditor({
               })
             )}
           </div>
+          {finderList.length > FINDER_LIMIT && (
+            <p className="text-[10px] font-semibold text-black/50">
+              Showing {FINDER_LIMIT} of {finderList.length} customers. Type a name or number to find the rest.
+            </p>
+          )}
         </div>
       )}
 
       {/* Add / change a rate */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+      <div className="flex flex-wrap items-end gap-2">
         {!customer && (
           <>
-            <label className="block">
-              <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-black/60">Customer mobile</span>
+            <label className="block min-w-[150px] flex-1">
+              <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Customer mobile</span>
               <input
                 className={input}
                 inputMode="numeric"
@@ -281,15 +287,15 @@ export default function CustomerRatesEditor({
                 ))}
               </datalist>
             </label>
-            <label className="block">
-              <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-black/60">Customer name</span>
+            <label className="block min-w-[150px] flex-1">
+              <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Customer name</span>
               <input className={input} placeholder="Optional" value={name} onChange={(e) => setName(e.target.value)} />
             </label>
           </>
         )}
         {!productId && (
-          <label className="block col-span-2">
-            <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-black/60">Product</span>
+          <label className="block min-w-[220px] flex-[1.6]">
+            <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Product</span>
             <select className={input} value={pickedProduct} onChange={(e) => setPickedProduct(e.target.value)}>
               <option value="">Select a product…</option>
               {products.map((p) => (
@@ -300,8 +306,8 @@ export default function CustomerRatesEditor({
             </select>
           </label>
         )}
-        <label className="block">
-          <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-black/60">Customer rate / kg (₹)</span>
+        <label className="block min-w-[140px] flex-1">
+          <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Customer rate / kg (₹)</span>
           <input
             className={input}
             type="number"
@@ -317,7 +323,7 @@ export default function CustomerRatesEditor({
           type="button"
           disabled={saving}
           onClick={() => void handleSave()}
-          className="h-[34px] rounded-lg bg-[#1D4ED8] px-3 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#1E3A8A] disabled:opacity-60 flex items-center justify-center gap-1.5 cursor-pointer"
+          className="h-10 shrink-0 rounded-lg bg-[#1D4ED8] px-5 text-[11px] max-sm:w-full font-black uppercase tracking-wider text-white hover:bg-[#1E3A8A] disabled:opacity-60 flex items-center justify-center gap-1.5 cursor-pointer"
         >
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
           Save rate
@@ -354,7 +360,7 @@ export default function CustomerRatesEditor({
           No special customer rates yet.
         </p>
       ) : (
-        <div className="divide-y divide-black/5 rounded-lg border border-black/10">
+        <div className="max-h-64 overflow-y-auto divide-y divide-black/5 rounded-lg border border-black/10">
           {shownSorted.length === 0 && <p className="px-3 py-3 text-center text-xs font-semibold text-black/45">No saved rates match.</p>}
           {shownSorted.map((r) => {
             const base = listPrice(r.product_id);
