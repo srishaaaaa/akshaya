@@ -7,7 +7,7 @@ import { couponProblem, couponDiscountOn, couponBlocked } from '../../lib/coupon
 const christmas = { code: 'CHRISTMAS', percentage: 10, is_active: true, expiry_date: '2026-12-25', usage_limit: 20, usage_count: 0, min_order_value: 600 };
 
 test('a ₹1,310 bill meets a ₹600 minimum', () => {
-  assert.equal(couponProblem(christmas, 1310, '9884850223', '2026-12-19'), null);
+  assert.equal(couponProblem(christmas, 1310, '9003281076', '2026-12-19'), null);
   assert.equal(couponDiscountOn(1310, 10), 131);
 });
 
@@ -27,7 +27,7 @@ test('usage limit: 19 of 20 ok, 20 of 20 used up', () => {
 
 test('turned off and sent-only coupons', () => {
   assert.match(couponProblem({ ...christmas, is_active: false }, 1310, null, '2026-12-19') || '', /turned off/);
-  const sent = { ...christmas, sent_only: true, sent_phones: ['9884850223'] };
-  assert.equal(couponProblem(sent, 1310, '+91 98848 50223', '2026-12-19'), null);
+  const sent = { ...christmas, sent_only: true, sent_phones: ['9003281076'] };
+  assert.equal(couponProblem(sent, 1310, '+91 90032 81076', '2026-12-19'), null);
   assert.match(couponProblem(sent, 1310, '9000000000', '2026-12-19') || '', /not sent to this mobile/);
 });

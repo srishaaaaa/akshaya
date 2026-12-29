@@ -5,7 +5,7 @@ import DateParts from "@/app/components/DateParts";
 import { StatCard, StatSection } from "@/app/components/StatCard";
 import { NOT_CONFIGURED, hasFixedSizes, looseSizesIn, optionPriceIn, scanSaleTypes, stockPriceIn, tiersIn } from "@/lib/salePrices";
 import { LooseSizesTable, PackVariantsTable, type VariantRow } from "@/app/components/inventory/VariantTables";
-import { dedupeAdvance, allocatePayment } from "@/lib/paymentSplit";
+import { summarizeCashflow, dedupeAdvance, allocatePayment } from "@/lib/paymentSplit";
 import {
   DAY_NAMES,
   billFilterLabel,
@@ -734,6 +734,8 @@ export default function POSBilling() {
   >("all");
   const [analyticsStartDate, setAnalyticsStartDate] = useState<string>("");
   const [analyticsEndDate, setAnalyticsEndDate] = useState<string>("");
+  // Which revenue dashboard is shown: all bills, GST invoices only, or non-GST bills only
+  const [analyticsGstFilter, setAnalyticsGstFilter] = useState<"all" | "gst" | "nongst">("all");
   const [analyticsSubTab, setAnalyticsSubTab] = useState<
     "revenue" | "today" | "products" | "coupons"
   >("revenue");
@@ -1464,7 +1466,7 @@ export default function POSBilling() {
     [orders],
   );
 
-  /** One billing entry per selling option: "Turmeric Powder – Loose", "Turmeric Powder – 100 g Packet". */
+  /** One billing entry per selling option: "Peeled Garlic – Loose", "Peeled Garlic – 1 kg Packet". */
   const billingEntryFor = (c: CatalogItem, v: ProductVariant, st: SaleType = "RETAIL"): CatalogItem => {
     const sellType: SellType = v.sellType === "LOOSE" ? "LOOSE" : "PACKAGED";
     const fixed = sellType === "LOOSE" && v.pricingMode === "FIXED" && (v.priceTiers?.length ?? 0) > 0;
@@ -3478,7 +3480,453 @@ export default function POSBilling() {
       }),
     [orders, advanceOrders, analyticsFilter, analyticsPeriod, analyticsStartDate, analyticsEndDate, analyticsSearchPhone],
   );
-  const { bills: analyticsFilteredOrders, payTotals, itemSales, topItems } = analytics;
+  // Analytics dashboard: period, GST tabs, weekly / monthly trend.
+  const {
+    analyticsFilteredOrders,
+    totalOrdersCount,
+    totalRevenueAmount,
+    gstRevenue,
+    nonGstRevenue,
+    gstOrdersCount,
+    nonGstOrdersCount,
+    avgOrderValue,
+    onlineOrders,
+    offlineOrders,
+    onlineRevenue,
+    offlineRevenue,
+    payTotals,
+    topItems,
+    currentWeekNumber,
+    weekRevenue,
+    maxWeekRevenue,
+    monthRevenue,
+    maxMonthRevenue,
+    totalYearRevenue,
+    avgMonthRevenue,
+    todayOrders,
+    todayRevenue,
+    todayOrdersCount,
+    todayOnlineOrdersCount,
+    todayOfflineOrdersCount,
+    todayOnlineRevenue,
+    todayOfflineRevenue,
+    todayItemsSold,
+    todayTopItems,
+    monthlyRevenue,
+    totalItemsSold,
+    topCategory,
+    topProduct,
+    dayNames,
+    monthNames,
+    itemSales,
+    now,
+  } = React.useMemo(() => {
+    const now = new Date();
+
+    // GST dashboard scope: "all" bills, GST invoices only, or non-GST bills only.
+    const passesGst = (o: CompletedOrder) =>
+      analyticsGstFilter === "all" ||
+      (analyticsGstFilter === "gst" ? o.isGst : !o.isGst);
+
+    const passesPeriod = (dateStr: string): boolean => {
+    const orderDate = new Date(dateStr);
+    if (analyticsPeriod === "today") {
+      return (
+        orderDate.getDate() === now.getDate() &&
+        orderDate.getMonth() === now.getMonth() &&
+        orderDate.getFullYear() === now.getFullYear()
+      );
+    }
+    if (analyticsPeriod === "week") {
+      const startOfWeek = new Date(now);
+      const dayOfWeek = startOfWeek.getDay();
+      const distToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+      startOfWeek.setDate(startOfWeek.getDate() + distToMonday); // Monday start of week
+      startOfWeek.setHours(0, 0, 0, 0);
+      return orderDate >= startOfWeek;
+    }
+    if (analyticsPeriod === "month") {
+      return (
+        orderDate.getMonth() === now.getMonth() &&
+        orderDate.getFullYear() === now.getFullYear()
+      );
+    }
+    if (analyticsPeriod === "year") {
+      return orderDate.getFullYear() === now.getFullYear();
+    }
+    if (analyticsPeriod === "custom") {
+      const orderTime = orderDate.getTime();
+      const start = analyticsStartDate ? new Date(analyticsStartDate) : null;
+      if (start) start.setHours(0, 0, 0, 0);
+      const end = analyticsEndDate ? new Date(analyticsEndDate) : null;
+      if (end) end.setHours(23, 59, 59, 999);
+
+      if (start && end) {
+        return orderTime >= start.getTime() && orderTime <= end.getTime();
+      } else if (start) {
+        return orderTime >= start.getTime();
+      } else if (end) {
+        return orderTime <= end.getTime();
+      }
+      return true;
+    }
+    return true; // "all"
+    };
+
+    const analyticsFilteredOrders = dedupeAdvance(orders.filter((o) => {
+      // Realized revenue and sales volume must only recognize finalized sales
+      if (o.is_advance === true && o.status.toUpperCase() !== "COMPLETED") {
+        return false;
+      }
+      const isCredit = Boolean(
+        (o as any).is_credit ||
+        String(o.payment_mode || (o as any).payment_method || o.paymentMode || "").toUpperCase() === "CREDIT" ||
+        (o as any).credit_status
+      );
+      if (isCredit) {
+        const isSettled = String(o.status || "").toUpperCase() === "COMPLETED" || (o as any).credit_status === "paid";
+        if (!isSettled) return false;
+      }
+      if (String(o.status || "").toUpperCase() !== "COMPLETED") {
+        return false;
+      }
+      if (!passesGst(o)) return false;
+      if (
+        analyticsSearchPhone &&
+        !o.customerPhone.includes(analyticsSearchPhone)
+      ) {
+        return false;
+      }
+      return passesPeriod(o.date);
+    }), orders);
+
+    const totalOrdersCount = analyticsFilteredOrders.length;
+    const totalRevenueAmount = analyticsFilteredOrders.reduce(
+      (acc, o) => acc + o.grandTotal,
+      0,
+    );
+    const avgOrderValue =
+      totalOrdersCount > 0 ? totalRevenueAmount / totalOrdersCount : 0;
+
+    const gstOrders = analyticsFilteredOrders.filter((o) => o.isGst);
+    const nonGstOrders = analyticsFilteredOrders.filter((o) => !o.isGst);
+    const gstRevenue = gstOrders.reduce((acc, o) => acc + o.grandTotal, 0);
+    const nonGstRevenue = nonGstOrders.reduce(
+      (acc, o) => acc + o.grandTotal,
+      0,
+    );
+    const gstOrdersCount = gstOrders.length;
+    const nonGstOrdersCount = nonGstOrders.length;
+
+    // Split channels
+    const onlineOrders = analyticsFilteredOrders.filter(
+      (o) => o.source === "ONLINE",
+    ).length;
+    const offlineOrders = analyticsFilteredOrders.filter(
+      (o) => o.source === "OFFLINE",
+    ).length;
+
+    // Split revenues
+    const onlineRevenue = analyticsFilteredOrders
+      .filter((o) => o.source === "ONLINE")
+      .reduce((acc, o) => acc + o.grandTotal, 0);
+    const offlineRevenue = analyticsFilteredOrders
+      .filter((o) => o.source === "OFFLINE")
+      .reduce((acc, o) => acc + o.grandTotal, 0);
+
+    // Money received per payment mode. Split bills are divided between Cash and GPay, credit
+    // counts once it is paid, and advance deposits count while the advance is still open.
+    const cashflowScope = (o: any) =>
+      passesGst({ isGst: Boolean(o.isGst ?? o.is_gst) } as CompletedOrder) &&
+      (!analyticsSearchPhone || String(o.customerPhone ?? o.customer_phone ?? "").includes(analyticsSearchPhone));
+    const openAdvances = advanceOrders
+      .filter((a: any) => {
+        const st = String(a.status || "").toUpperCase();
+        return st !== "COMPLETED" && st !== "CANCELLED" && String(a.id || "").toUpperCase().startsWith("DEP-");
+      })
+      .map((a: any) => ({
+        ...a,
+        is_advance: true,
+        invoice_no: a.id,
+        isGst: Boolean(a.is_gst),
+        customerPhone: a.customer_phone,
+        amount_paid: a.deposit_amount ?? a.amount_paid,
+        total: a.total_amount ?? a.grand_total ?? a.total,
+      }));
+    const payTotals = summarizeCashflow(
+      dedupeAdvance(
+        [
+          ...orders.filter(
+            (o: any) =>
+              !(String(o.status || "").toUpperCase() !== "COMPLETED" && (o.is_advance === true || o.order_type === "ADVANCE")),
+          ),
+          ...openAdvances,
+        ].filter((o: any) => cashflowScope(o) && passesPeriod(o.date ?? o.created_at)),
+        orders,
+      ),
+    );
+
+    // Top items by revenue in analyticsFilteredOrders
+    const itemSales: Record<
+      string,
+      { name: string; revenue: number; qty: number }
+    > = {};
+    analyticsFilteredOrders.forEach((order) => {
+      order.items.forEach((item) => {
+        if (!item.name || item.name.startsWith("GST (")) return;
+        if (!itemSales[item.name])
+          itemSales[item.name] = { name: item.name, revenue: 0, qty: 0 };
+        itemSales[item.name].revenue += item.price * item.qty;
+        itemSales[item.name].qty += item.qty;
+      });
+    });
+    const topItems = Object.values(itemSales)
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 5);
+
+    // Helper to get ISO week number of the year
+    const getWeekOfYear = (d: Date) => {
+      const target = new Date(d.valueOf());
+      const dayNr = (d.getDay() + 6) % 7; // Monday = 0, Sunday = 6
+      target.setDate(target.getDate() - dayNr + 3); // Nearest Thursday
+      const firstThursday = target.valueOf();
+      target.setMonth(0, 1);
+      if (target.getDay() !== 4) {
+        target.setMonth(0, 1 + ((4 - target.getDay() + 7) % 7));
+      }
+      return 1 + Math.ceil((firstThursday - target.valueOf()) / 604800000);
+    };
+    const currentWeekNumber = getWeekOfYear(now);
+
+    // Trend charts count realized sales only: completed bills (so unpaid credit is excluded until
+    // it is paid) with a completed advance's duplicate row removed.
+    const realizedOrders = dedupeAdvance(
+      orders.filter((o) => String(o.status || "").toUpperCase() === "COMPLETED"),
+      orders,
+    );
+
+    // Revenue per day of current week (Mon–Sun) - CONSTANT (independent of analyticsPeriod filters)
+    const dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const weekRevenue = [0, 0, 0, 0, 0, 0, 0];
+
+    // Find Monday to Sunday of current calendar week
+    const currentDayOfWeek = now.getDay();
+    const distToMon = currentDayOfWeek === 0 ? -6 : 1 - currentDayOfWeek;
+    const mondayOfThisWeek = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + distToMon,
+    );
+    mondayOfThisWeek.setHours(0, 0, 0, 0);
+
+    const sundayOfThisWeek = new Date(mondayOfThisWeek);
+    sundayOfThisWeek.setDate(mondayOfThisWeek.getDate() + 6);
+    sundayOfThisWeek.setHours(23, 59, 59, 999);
+
+    realizedOrders.forEach((order) => {
+      if (!passesGst(order)) return;
+      if (analyticsSearchPhone) {
+        const q = analyticsSearchPhone.toLowerCase();
+        const matchPhone = order.customerPhone.includes(q);
+        const matchInvoice = order.id.toLowerCase().includes(q);
+        if (!matchPhone && !matchInvoice) {
+          return;
+        }
+      }
+      const orderDate = new Date(order.date);
+      const orderTime = orderDate.getTime();
+      if (
+        orderTime >= mondayOfThisWeek.getTime() &&
+        orderTime <= sundayOfThisWeek.getTime()
+      ) {
+        const day = (orderDate.getDay() + 6) % 7;
+        weekRevenue[day] += order.grandTotal;
+      }
+    });
+    const maxWeekRevenue = Math.max(...weekRevenue, 1);
+
+    // Revenue per month of current year - CONSTANT (independent of analyticsPeriod filters)
+    const monthNames = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec",
+    ];
+    const monthRevenue = Array(12).fill(0);
+    realizedOrders.forEach((order) => {
+      if (!passesGst(order)) return;
+      if (analyticsSearchPhone) {
+        const q = analyticsSearchPhone.toLowerCase();
+        const matchPhone = order.customerPhone.includes(q);
+        const matchInvoice = order.id.toLowerCase().includes(q);
+        if (!matchPhone && !matchInvoice) {
+          return;
+        }
+      }
+      const d = new Date(order.date);
+      if (d.getFullYear() === now.getFullYear()) {
+        monthRevenue[d.getMonth()] += order.grandTotal;
+      }
+    });
+    const maxMonthRevenue = Math.max(...monthRevenue, 1);
+    const totalYearRevenue = monthRevenue.reduce((a, b) => a + b, 0);
+    const avgMonthRevenue = totalYearRevenue / 12;
+
+    // New Detailed KPI Computations based on analyticsFilteredOrders
+    const todayOrders = orders.filter((o) => {
+      if (!passesGst(o)) return false;
+      if (analyticsSearchPhone) {
+        const q = analyticsSearchPhone.toLowerCase();
+        const matchPhone = o.customerPhone.includes(q);
+        const matchInvoice = o.id.toLowerCase().includes(q);
+        if (!matchPhone && !matchInvoice) {
+          return false;
+        }
+      }
+      const d = new Date(o.date);
+      return (
+        d.getDate() === now.getDate() &&
+        d.getMonth() === now.getMonth() &&
+        d.getFullYear() === now.getFullYear()
+      );
+    });
+
+    const todayRevenue = todayOrders.reduce((acc, o) => acc + o.grandTotal, 0);
+
+    const todayOrdersCount = todayOrders.length;
+    const todayOnlineOrdersCount = todayOrders.filter(
+      (o) => o.source === "ONLINE",
+    ).length;
+    const todayOfflineOrdersCount = todayOrders.filter(
+      (o) => o.source === "OFFLINE",
+    ).length;
+
+    const todayOnlineRevenue = todayOrders
+      .filter((o) => o.source === "ONLINE")
+      .reduce((acc, o) => acc + o.grandTotal, 0);
+    const todayOfflineRevenue = todayOrders
+      .filter((o) => o.source === "OFFLINE")
+      .reduce((acc, o) => acc + o.grandTotal, 0);
+
+    const todayItemsSold = todayOrders.reduce(
+      (acc, o) =>
+        acc +
+        o.items.reduce((sum, item) => {
+          const isGST = item.name && item.name.startsWith("GST (");
+          return sum + (isGST ? 0 : item.qty);
+        }, 0),
+      0,
+    );
+
+    // Today's top items
+    const todayItemSales: Record<
+      string,
+      { name: string; revenue: number; qty: number }
+    > = {};
+    todayOrders.forEach((order) => {
+      order.items.forEach((item) => {
+        if (!item.name || item.name.startsWith("GST (")) return;
+        if (!todayItemSales[item.name])
+          todayItemSales[item.name] = { name: item.name, revenue: 0, qty: 0 };
+        todayItemSales[item.name].revenue += item.price * item.qty;
+        todayItemSales[item.name].qty += item.qty;
+      });
+    });
+    const todayTopItems = Object.values(todayItemSales)
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 5);
+
+    const monthlyRevenue = orders
+      .filter((o) => {
+        if (!passesGst(o)) return false;
+        const d = new Date(o.date);
+        return (
+          d.getMonth() === now.getMonth() &&
+          d.getFullYear() === now.getFullYear()
+        );
+      })
+      .reduce((acc, o) => acc + o.grandTotal, 0);
+
+    const totalItemsSold = analyticsFilteredOrders.reduce(
+      (acc, o) =>
+        acc +
+        o.items.reduce((sum, item) => {
+          const isGST = item.name && item.name.startsWith("GST (");
+          return sum + (isGST ? 0 : item.qty);
+        }, 0),
+      0,
+    );
+
+    const categorySales: Record<string, number> = {};
+    analyticsFilteredOrders.forEach((order) => {
+      order.items.forEach((item) => {
+        if (item.name && item.name.startsWith("GST (")) return;
+        const cat = item.desc || "Uncategorized";
+        if (!categorySales[cat]) categorySales[cat] = 0;
+        categorySales[cat] += item.price * item.qty;
+      });
+    });
+    const topCategory =
+      Object.keys(categorySales).length > 0
+        ? Object.entries(categorySales).sort((a, b) => b[1] - a[1])[0][0]
+        : "None";
+    const topProduct = topItems[0]?.name || "None";
+    return {
+      analyticsFilteredOrders,
+      totalOrdersCount,
+      totalRevenueAmount,
+      gstRevenue,
+      nonGstRevenue,
+      gstOrdersCount,
+      nonGstOrdersCount,
+      avgOrderValue,
+      onlineOrders,
+      offlineOrders,
+      onlineRevenue,
+      offlineRevenue,
+      payTotals,
+      topItems,
+      currentWeekNumber,
+      weekRevenue,
+      maxWeekRevenue,
+      monthRevenue,
+      maxMonthRevenue,
+      totalYearRevenue,
+      avgMonthRevenue,
+      todayOrders,
+      todayRevenue,
+      todayOrdersCount,
+      todayOnlineOrdersCount,
+      todayOfflineOrdersCount,
+      todayOnlineRevenue,
+      todayOfflineRevenue,
+      todayItemsSold,
+      todayTopItems,
+      monthlyRevenue,
+      totalItemsSold,
+      topCategory,
+      topProduct,
+      dayNames,
+      monthNames,
+      itemSales,
+      now,
+    };
+  }, [
+    orders,
+    analyticsSearchPhone,
+    analyticsPeriod,
+    analyticsStartDate,
+    analyticsEndDate,
+    analyticsGstFilter,
+  ]);
   const analyticsFilterName = billFilterLabel(analyticsFilter);
 
   // Products Excel: everything about the products sold in the current Analytics filters.
@@ -3607,7 +4055,7 @@ export default function POSBilling() {
 
 
   // Billing picks: products switched off for billing are left out, and every selling option
-  // (Loose, each package size) is its own entry: "Turmeric Powder – Loose", "Turmeric Powder – 100 g Packet".
+  // (Loose, each package size) is its own entry: "Peeled Garlic – Loose", "Peeled Garlic – 1 kg Packet".
   const catalogForSale = (st: SaleType): CatalogItem[] =>
     catalog
       .filter((c) => c.showInBilling !== false)
@@ -4631,7 +5079,7 @@ export default function POSBilling() {
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g., Shirts, Trousers, Fabrics"
+                    placeholder="e.g., Garlic, Onion"
                     className="w-full bg-white border border-gray-200 hover:border-gray-300 focus:border-[#2F6FED] rounded-lg px-3.5 py-2.5 text-sm font-semibold text-black focus:outline-none transition-colors shadow-xs"
                     value={newCategoryName}
                     onChange={(e) => setNewCategoryName(e.target.value)}
@@ -4796,7 +5244,7 @@ export default function POSBilling() {
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g., Turmeric Powder / Herbal Hair Oil"
+                      placeholder="e.g., Peeled Garlic / Whole Small Onion"
                       className={`${pfInput} font-bold`}
                       value={newCatName}
                       onChange={(e) => setNewCatName(e.target.value)}
@@ -4821,7 +5269,7 @@ export default function POSBilling() {
                     <input
                       type="text"
                       list="catalog-category-list"
-                      placeholder="e.g., Spices, Herbal Oils"
+                      placeholder="e.g., Garlic, Onion"
                       className={pfInput}
                       value={newCatCategory}
                       onChange={(e) => setNewCatCategory(e.target.value)}
@@ -7504,37 +7952,205 @@ export default function POSBilling() {
         )}
 
         {(role === "admin" || isSales) && activeTab === "analytics" && (
-          <div className="flex-1 flex flex-col max-w-[1400px] min-w-0 mx-auto w-full pb-8 sm:pr-2">
-            {/* Header: the same as Advance Orders, Quotations and Order History, Period and From / To beside the title. */}
-            <div className="mb-3 flex flex-col items-start justify-between gap-3 xl:flex-row xl:items-center">
-              <div className="min-w-0">
-                <h2 className="text-[28px] font-black text-black tracking-tight leading-tight whitespace-nowrap xl:max-[1339px]:text-[22px]">Revenue Analytics</h2>
-                <p className="text-xs text-black/70 font-semibold mt-1">
-                  {analyticsFilterName ? `${analyticsFilterName} bills only` : "All completed invoices"}
-                </p>
+          <div className="flex-1 flex flex-col max-w-[1400px] min-w-0 mx-auto w-full pb-8 pr-2">
+            {/* Header Panel */}
+            <div className="mb-5">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div className="min-w-0">
+                  <div>
+                    <h2 className="text-[28px] font-black text-black tracking-tight leading-tight">
+                      {analyticsGstFilter === "gst"
+                        ? "GST Revenue"
+                        : analyticsGstFilter === "nongst"
+                          ? "Non-GST Revenue"
+                          : "Revenue Analytics"}
+                    </h2>
+                    <p className="text-xs text-black/70 font-semibold mt-1">
+                      {analyticsGstFilter === "gst"
+                        ? "GST invoices only — taxable sales dashboard"
+                        : analyticsGstFilter === "nongst"
+                          ? "Non-GST bills only"
+                          : "All bills — full store & channel insights"}
+                    </p>
+                  </div>
+                </div>
+                <div className="inline-flex items-center gap-0.5 rounded-2xl border border-black/10 bg-white p-1.5 shadow-xs">
+                  {(
+                    [
+                      ["all", "All Bills"],
+                      ["gst", "GST Invoices"],
+                      ["nongst", "Non-GST Bills"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setAnalyticsGstFilter(key)}
+                      className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider whitespace-nowrap transition-all cursor-pointer ${
+                        analyticsGstFilter === key
+                          ? "bg-[#1D4ED8] text-white shadow-sm"
+                          : "text-black hover:bg-black/5"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              {analyticsSubTab !== "today" && (
-                <PeriodFilterBar period={analyticsPeriod} from={analyticsStartDate} to={analyticsEndDate} onChange={setAnalyticsRange} compact />
-              )}
             </div>
-            {/* Page tabs at the left. Which bills the whole page counts at the right, under the dates. */}
-            <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
-              {analyticsTabs}
-              <div className="max-sm:order-first max-sm:w-full sm:ml-auto">
-                <BillTypeFilter value={analyticsFilter} onChange={setAnalyticsFilter} />
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 mb-5">
+              {/* Period Filters & Refresh Button */}
+              <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
+                {analyticsSubTab !== "today" && (
+                  <>
+                    <div className="flex flex-wrap items-center bg-white border border-black/10 rounded-2xl p-1.5 gap-0.5 shadow-xs max-w-full">
+                      <span className="text-[9px] font-black text-black uppercase tracking-wider px-2">
+                        Period:
+                      </span>
+                      {(["all", "today", "week", "month", "year"] as const).map(
+                        (p) => {
+                          const displayLabel =
+                            p === "all"
+                              ? "All Time"
+                              : p === "today"
+                                ? "Today"
+                                : p === "week"
+                                  ? "This Week"
+                                  : p === "month"
+                                    ? "This Month"
+                                    : "This Year";
+                          const isActive = analyticsPeriod === p;
+                          return (
+                            <button
+                              key={p}
+                              onClick={() => {
+                                setAnalyticsPeriod(p);
+                                setAnalyticsStartDate("");
+                                setAnalyticsEndDate("");
+                              }}
+                              className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider whitespace-nowrap transition-all cursor-pointer ${
+                                isActive
+                                  ? "bg-[#1D4ED8] text-white shadow-sm"
+                                  : "text-[#000000] hover:bg-black/5"
+                              }`}
+                            >
+                              {displayLabel}
+                            </button>
+                          );
+                        },
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center border rounded-2xl px-3 py-2 gap-3 shadow-xs bg-white border-black/10 min-w-0">
+                      <div className="flex items-center gap-1">
+                        <span className="text-[9px] font-bold uppercase tracking-wider text-[#000000]">
+                          From:
+                        </span>
+                        <DateParts value={analyticsStartDate} onChange={(v: string) => {
+                            setAnalyticsPeriod("custom");
+                            setAnalyticsStartDate(v);
+                          }} />
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <span className="text-[9px] font-bold uppercase tracking-wider text-[#000000]">
+                          To:
+                        </span>
+                        <DateParts value={analyticsEndDate} onChange={(v: string) => {
+                            setAnalyticsPeriod("custom");
+                            setAnalyticsEndDate(v);
+                          }} />
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
+            </div>
+
+            {/* Sub Navigation Tabs */}
+            <div className="inline-flex self-start items-center gap-0.5 rounded-2xl border border-black/10 bg-white p-1.5 shadow-xs mb-6 overflow-x-auto scrollbar-none max-w-full shrink-0">
+              {(["revenue", "today", "products", "coupons"] as const).map(
+                (tab) => {
+                  const isActive = analyticsSubTab === tab;
+                  const displayLabel =
+                    tab === "today"
+                      ? "Today's Sales"
+                      : tab === "revenue"
+                        ? "Revenue"
+                        : tab === "products"
+                          ? "Products"
+                          : "Coupons";
+                  return (
+                    <button
+                      key={tab}
+                      onClick={() => setAnalyticsSubTab(tab)}
+                      className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider whitespace-nowrap transition-all cursor-pointer shrink-0 ${
+                        isActive
+                          ? "bg-[#1D4ED8] text-white shadow-sm"
+                          : "text-black hover:bg-black/5"
+                      }`}
+                    >
+                      {displayLabel}
+                    </button>
+                  );
+                },
+              )}
             </div>
 
             {/* Tab Contents */}
             {analyticsSubTab === "today" && (
               <>
-                <StatSection title={analyticsFilterName ? `Today · ${analyticsFilterName}` : "Today"} sub="Completed bills since midnight">
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
-                    <StatCard label="Today's Revenue" value={`₹${analytics.today.revenue.toLocaleString("en-IN")}`} note="Completed today" color="#059669" Icon={IndianRupee} className="max-sm:col-span-2" />
-                    <StatCard label="Today's Bills" value={analytics.today.count} note="Completed today" Icon={Receipt} />
-                    <StatCard label="Today's Items Sold" value={`${analytics.today.itemsSold} pcs`} note="Quantity sold today" color="#4A7FA0" Icon={Package} />
+                {/* Today's KPI Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-3 gap-4 mb-8">
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Today's Revenue
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#10B981]/10 flex items-center justify-center">
+                        <IndianRupee className="w-3 h-3 text-[#10B981] animate-pulse" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      ₹{todayRevenue.toLocaleString()}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Completed today
+                    </div>
                   </div>
-                </StatSection>
+
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Today's Bills
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-tertiary/10 flex items-center justify-center">
+                        <Trophy className="w-3 h-3 text-tertiary animate-swing" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      {todayOrdersCount}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Completed today
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Today's Items Sold
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#4A7FA0]/10 flex items-center justify-center">
+                        <Package className="w-3 h-3 text-[#4A7FA0] animate-pop" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      {todayItemsSold} pcs
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Quantity sold today
+                    </div>
+                  </div>
+                </div>
 
                 {/* Today's Detailed Split */}
                 <div className="flex flex-col lg:grid lg:grid-cols-12 gap-6 mb-8">
@@ -7553,7 +8169,7 @@ export default function POSBilling() {
                           <input
                             type="text"
                             placeholder="Search contact/invoice..."
-                            className="text-xs font-semibold bg-transparent border-none outline-none focus:ring-0 text-[#000000] placeholder:text-[#000000]/65 w-full sm:w-[170px]"
+                            className="text-xs font-semibold bg-transparent border-none outline-none focus:ring-0 text-[#000000] placeholder:text-[#000000]/50 w-full sm:w-[170px]"
                             value={analyticsSearchPhone}
                             onChange={(e) =>
                               setAnalyticsSearchPhone(e.target.value)
@@ -7561,7 +8177,7 @@ export default function POSBilling() {
                           />
                         </div>
                       </div>
-                      {analytics.today.orders.length === 0 ? (
+                      {todayOrders.length === 0 ? (
                         <div className="text-center text-[#000000] text-xs font-semibold py-12">
                           {analyticsSearchPhone
                             ? "No matching transactions found."
@@ -7569,8 +8185,8 @@ export default function POSBilling() {
                         </div>
                       ) : (
                         <div className="overflow-x-auto">
-                          <table className="w-full text-left border-collapse max-md:block">
-                            <thead className="max-md:hidden">
+                          <table className="w-full text-left border-collapse">
+                            <thead>
                               <tr className="bg-[#FFFFFF] border-b border-black/10">
                                 <th className="p-3 text-[10px] font-black text-black uppercase tracking-wider">
                                   Invoice ID
@@ -7589,28 +8205,28 @@ export default function POSBilling() {
                                 </th>
                               </tr>
                             </thead>
-                            <tbody className="max-md:block">
-                              {analytics.today.orders.map((order) => (
+                            <tbody>
+                              {todayOrders.map((order) => (
                                 <tr
                                   key={order.id}
-                                  className="border-b border-transparent max-md:border-black/10 hover:bg-[#FFFFFF]/50 transition-colors max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-center max-md:gap-x-3 max-md:gap-y-1.5 max-md:py-3"
+                                  className="border-b border-transparent hover:bg-[#FFFFFF]/50 transition-colors"
                                 >
-                                  <td className="p-3 max-md:p-0 max-md:order-1 text-xs font-semibold text-[#000000]">
+                                  <td className="p-3 text-xs font-semibold text-[#000000]">
                                     {order.invoiceNo || order.invoice_no || order.id}
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-3 text-xs font-mono font-bold text-[#000000]">
+                                  <td className="p-3 text-xs font-mono font-bold text-[#000000]">
                                     {order.customerPhone || "-"}
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-5">
+                                  <td className="p-3">
                                     <span
-                                      className={`px-2 py-0.5 rounded text-[9px] font-bold tracking-widest border ${order.source === "ONLINE" ? "border-[#00A86B] text-[#00A86B] bg-[#00A86B]/10" : "border-[#002A9A] text-[#001F73] bg-[#002A9A]/10"}`}
+                                      className={`px-2 py-0.5 rounded text-[9px] font-bold tracking-widest border ${order.source === "ONLINE" ? "border-[#00A86B] text-[#00A86B] bg-[#00A86B]/10" : "border-[#1D4ED8] text-[#1E3A8A] bg-[#1D4ED8]/10"}`}
                                     >
                                       {order.source}
                                     </span>
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-4 text-xs font-semibold text-[#000000] text-right">
+                                  <td className="p-3 text-xs font-semibold text-[#000000] text-right">
                                     {order.items.reduce(
-                                      (sum: number, i: { name: string; qty: number }) =>
+                                      (sum, i) =>
                                         sum +
                                         (i.name && !i.name.startsWith("GST (")
                                           ? i.qty
@@ -7619,7 +8235,7 @@ export default function POSBilling() {
                                     )}{" "}
                                     pcs
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-2 text-xs max-md:text-sm font-black text-shop text-right">
+                                  <td className="p-3 text-xs font-black text-shop text-right">
                                     ₹{order.grandTotal.toLocaleString()}
                                   </td>
                                 </tr>
@@ -7638,26 +8254,26 @@ export default function POSBilling() {
                       <h3 className="font-bold text-[#000000] mb-4 text-sm">
                         Today's Channel Split
                       </h3>
-                      {analytics.today.count === 0 ? (
+                      {todayOrdersCount === 0 ? (
                         <div className="text-center text-[#000000] text-xs font-semibold py-6">
                           No sales today.
                         </div>
                       ) : (
                         <div className="space-y-4">
                           <div className="flex items-center gap-3">
-                            <span className="text-[10px] font-bold text-[#001F73] uppercase tracking-wider w-14">
+                            <span className="text-[10px] font-bold text-[#1E3A8A] uppercase tracking-wider w-14">
                               Offline
                             </span>
                             <div className="flex-1 h-2.5 bg-[#F3F4F6] rounded-full overflow-hidden">
                               <div
-                                className="h-full bg-[#002A9A] rounded-full transition-all duration-700"
+                                className="h-full bg-[#1D4ED8] rounded-full transition-all duration-700"
                                 style={{
-                                  width: `${(analytics.today.offline.count / analytics.today.count) * 100}%`,
+                                  width: `${(todayOfflineOrdersCount / todayOrdersCount) * 100}%`,
                                 }}
                               />
                             </div>
                             <span className="text-[11px] font-black text-[#000000] w-12 text-right">
-                              ₹{analytics.today.offline.revenue.toLocaleString()}
+                              ₹{todayOfflineRevenue.toLocaleString()}
                             </span>
                           </div>
                           <div className="flex items-center gap-3">
@@ -7668,12 +8284,12 @@ export default function POSBilling() {
                               <div
                                 className="h-full bg-[#00A86B] rounded-full transition-all duration-700"
                                 style={{
-                                  width: `${(analytics.today.online.count / analytics.today.count) * 100}%`,
+                                  width: `${(todayOnlineOrdersCount / todayOrdersCount) * 100}%`,
                                 }}
                               />
                             </div>
                             <span className="text-[11px] font-black text-[#000000] w-12 text-right">
-                              ₹{analytics.today.online.revenue.toLocaleString()}
+                              ₹{todayOnlineRevenue.toLocaleString()}
                             </span>
                           </div>
                         </div>
@@ -7685,13 +8301,13 @@ export default function POSBilling() {
                       <h3 className="font-bold text-[#000000] text-sm mb-4">
                         Today's Top Items
                       </h3>
-                      {analytics.today.topItems.length === 0 ? (
+                      {todayTopItems.length === 0 ? (
                         <div className="text-center text-[#000000] text-xs font-semibold py-6">
                           No items sold today.
                         </div>
                       ) : (
                         <div className="space-y-4">
-                          {analytics.today.topItems.map((item, idx) => (
+                          {todayTopItems.map((item, idx) => (
                             <div
                               key={item.name}
                               className="flex items-center gap-3"
@@ -7710,9 +8326,9 @@ export default function POSBilling() {
                                 </div>
                                 <div className="h-1.5 bg-[#F3F4F6] rounded-full overflow-hidden">
                                   <div
-                                    className="h-full bg-[#002A9A] rounded-full transition-all duration-700"
+                                    className="h-full bg-[#1D4ED8] rounded-full transition-all duration-700"
                                     style={{
-                                      width: `${(item.revenue / analytics.today.topItems[0].revenue) * 100}%`,
+                                      width: `${(item.revenue / todayTopItems[0].revenue) * 100}%`,
                                     }}
                                   />
                                 </div>
@@ -7732,188 +8348,480 @@ export default function POSBilling() {
 
             {analyticsSubTab === "revenue" && (
               <>
-                <StatSection title="Overview" sub={analyticsFilterName ? `${analyticsFilterName} bills in the chosen period` : "All completed bills in the chosen period"}>
-                  <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-                    <StatCard
-                      id="total"
-                      label="Total Revenue"
-                      value={`₹${money2(analytics.totalRevenue)}`}
-                      note={`GST ₹${money2(analytics.gst.revenue)} + Non-GST ₹${money2(analytics.nonGst.revenue)}`}
-                      color="#059669"
-                      Icon={IndianRupee}
-                    />
-                    <StatCard id="bills" label="Completed Bills" value={analytics.totalBills} note="POS + manual bills" Icon={Receipt} />
-                    <StatCard id="items" label="Total Items Sold" value={analytics.itemsSold} note="From completed bills" color="#4A7FA0" Icon={Package} />
-                    <StatCard id="top" label="Top Product" value={analytics.topProduct} note="Most sold item" color="#EC4899" Icon={Trophy} />
-                  </div>
-
-                  {/* Net earnings and expenses, the same for Admin and Sales (expenses are not split by bill type, so All Bills only) */}
-                  {analyticsFilter.scope === "all" && (() => {
-                    const net = analytics.gst.revenue + analytics.nonGst.revenue - analyticsExpensesTotal;
-                    const positive = net >= 0;
-                    return (
-                      <div className="mt-3 grid grid-cols-1 gap-3 sm:mt-4 sm:grid-cols-2 sm:gap-4">
-                        <div
-                          className="rounded-2xl p-4 text-white shadow-sm transition-shadow hover:shadow-md"
-                          style={{ background: `linear-gradient(135deg, ${positive ? "#059669" : "#B91C1C"}, #18181B)` }}
-                        >
-                          <div className="mb-2 flex items-start justify-between">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-white/90">Net Earnings</span>
-                            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/15"><PiggyBank className="h-3.5 w-3.5 text-white" /></span>
+                {/* Profit Summary — ONLY visible when viewing All Bills */}
+                {analyticsGstFilter === "all" && (
+                  <div className="space-y-3 mb-6">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {/* Card 1: Net Earnings (GST + Non-GST - Expenses) */}
+                      {(() => {
+                        const netProfit =
+                          gstRevenue + nonGstRevenue - analyticsExpensesTotal;
+                        const positive = netProfit >= 0;
+                        const accent = positive ? "#059669" : "#B91C1C";
+                        return (
+                          <div
+                            className="rounded-2xl p-5 shadow-sm text-white hover:shadow-md transition-all"
+                            style={{
+                              background: `linear-gradient(135deg, ${accent}, #18181B)`,
+                            }}
+                          >
+                            <div className="flex justify-between items-start mb-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-white/90">
+                                Net Earnings
+                              </span>
+                              <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center">
+                                <PiggyBank className="w-4 h-4 text-white" />
+                              </div>
+                            </div>
+                            <div className="text-2xl font-black text-white">
+                              {positive ? "" : "− "}₹
+                              {Math.abs(netProfit).toLocaleString("en-IN", {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </div>
+                            <div className="text-[9px] text-white/95 font-black mt-1 tracking-wide">
+                              GST + Non-GST − Expenses
+                            </div>
                           </div>
-                          <div className="text-2xl font-black tabular-nums">{positive ? "" : "− "}₹{money2(Math.abs(net))}</div>
-                          <div className="mt-1 text-[10px] font-bold text-white/95">GST + Non-GST − Expenses</div>
-                        </div>
-                        <div className="rounded-2xl border border-[#B91C1C]/30 bg-white p-4 shadow-sm transition-shadow hover:shadow-md">
-                          <div className="mb-2 flex items-start justify-between">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-black">Total Expenses</span>
-                            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#B91C1C]/10"><TrendingDown className="h-3.5 w-3.5 text-[#B91C1C]" /></span>
-                          </div>
-                          <div className="text-2xl font-black tabular-nums text-[#B91C1C]">− ₹{money2(analyticsExpensesTotal)}</div>
-                          {isSales ? (
-                            // The Expense Tracker itself stays with Admin.
-                            <span className="mt-1 block text-[10px] font-bold text-[#B91C1C]">Money out — Expense Tracker</span>
-                          ) : (
-                            <button
-                              onClick={() => setActiveTab("expenses")}
-                              className="mt-1 block cursor-pointer text-[10px] font-bold text-[#B91C1C] underline underline-offset-2 hover:opacity-80"
-                            >
-                              Money out — Expense Tracker
-                            </button>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-xs sm:col-span-2">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                            <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-indigo-700">
-                              Calculation Formula
-                            </span>
-                            <span className="font-semibold text-slate-600">
-                              GST (₹{money2(analytics.gst.revenue)}) + Non-GST (₹{money2(analytics.nonGst.revenue)}) − Expenses (₹{money2(analyticsExpensesTotal)})
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 font-bold">
-                            <span className="text-slate-500">= Net Profit:</span>
-                            <span className={`text-sm font-black tabular-nums ${positive ? "text-emerald-600" : "text-rose-600"}`}>₹{money2(net)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </StatSection>
+                        );
+                      })()}
 
-                {/* Sales by tax */}
-                <StatSection title="GST" sub="GST and Non-GST sales">
-                  <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
-                    {[
-                      { key: "gst", label: "GST Sales", value: analytics.gst.revenue, note: `${analytics.gst.count} GST invoice${analytics.gst.count === 1 ? "" : "s"}`, color: "#1565C0", Icon: Receipt, span: "sm:max-xl:col-span-2" },
-                      { key: "nongst", label: "Non-GST Sales", value: analytics.nonGst.revenue, note: `${analytics.nonGst.count} non-GST bill${analytics.nonGst.count === 1 ? "" : "s"}`, color: "#059669", Icon: Receipt, span: "sm:max-xl:col-span-2" },
-                      { key: "tax", label: "GST Collected", value: analytics.gstCollected, note: "Tax inside the GST sales", color: "#B45309", Icon: Percent, span: "max-sm:col-span-2 sm:max-xl:col-span-2" },
-                    ]
-                      .map((c) => (
-                        <StatCard key={c.key} id={c.key} label={c.label} value={`₹${money2(c.value)}`} note={c.note} color={c.color} tinted Icon={c.Icon} className={c.key === "tax" ? "max-sm:col-span-2" : ""} />
-                      ))}
-                  </div>
-                </StatSection>
-
-                <StatSection title="Sales channel" sub="Walk-in counter and online orders">
-                  <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-                    <StatCard label="Offline Sales" value={`₹${money2(analytics.offline.revenue)}`} note="Walk-in POS sales" color="#0891B2" Icon={IndianRupee} />
-                    <StatCard label="Offline Bills" value={analytics.offline.count} note="Walk-in POS orders" Icon={ShoppingBag} />
-                    <StatCard label="Online Sales" value={`₹${money2(analytics.online.revenue)}`} note="Online POS sales" color="#00A86B" Icon={IndianRupee} />
-                    <StatCard label="Online Bills" value={analytics.online.count} note="Online channel orders" color="#3E6F8E" Icon={Globe} />
-                  </div>
-                </StatSection>
-
-                {/* Money received by payment mode (split bills divided into Cash and GPay), then credit and advance orders */}
-                <StatSection title="Payments" sub="Split bills are already inside Cash and GPay; the Split box shows how much of them came from split payments">
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
-                    <StatCard id="cash" label="Cash Received" value={`₹${money2(payTotals.cash)}`} note={`${payTotals.cashBills} bill${payTotals.cashBills === 1 ? "" : "s"}`} color="#10B981" Icon={Wallet} />
-                    <StatCard id="gpay" label="GPay / UPI Received" value={`₹${money2(payTotals.gpay)}`} note={`${payTotals.gpayBills} bill${payTotals.gpayBills === 1 ? "" : "s"}`} color="#3E6F8E" Icon={Smartphone} />
-                    <StatCard
-                      id="split"
-                      label="Split Received"
-                      value={`₹${money2(payTotals.splitAmount)}`}
-                      note={`${payTotals.splitBills} bill${payTotals.splitBills === 1 ? "" : "s"} · Cash ₹${formatINR(payTotals.splitCash)} + GPay ₹${formatINR(payTotals.splitGpay)}`}
-                      Icon={IndianRupee}
-                      className="max-sm:col-span-2"
-                    />
-                  </div>
-                  <div className="mt-3 grid grid-cols-1 gap-3 sm:mt-4 sm:grid-cols-2 sm:gap-4">
-                    <StatCard
-                      id="credit"
-                      label="Credit Sales"
-                      value={`₹${money2(payTotals.credit.outstanding)}`}
-                      note={`Outstanding · ${payTotals.credit.outstandingBills} unpaid bill${payTotals.credit.outstandingBills === 1 ? "" : "s"}`}
-                      color="#E11D48"
-                      tinted
-                      Icon={CreditCard}
-                    >
-                      <div className="mt-2 flex justify-between border-t border-black/10 pt-2 text-[11px] font-bold">
-                        <span>Collected ({payTotals.credit.collectedBills})</span>
-                        <span className="text-emerald-600">₹{money2(payTotals.credit.collected)}</span>
-                      </div>
-                      <div className="mt-1 text-[10px] font-semibold text-black/65">Collected credit is in Cash / GPay by how it was paid.</div>
-                    </StatCard>
-                    <StatCard
-                      id="advance"
-                      label="Advance Orders"
-                      value={`₹${money2(payTotals.advance.pending)}`}
-                      note={`Balance pending · ${payTotals.advance.pendingBills} open order${payTotals.advance.pendingBills === 1 ? "" : "s"}`}
-                      color="#B45309"
-                      tinted
-                      Icon={Clock}
-                    >
-                      <div className="mt-2 flex justify-between border-t border-black/10 pt-2 text-[11px] font-bold">
-                        <span>Deposits received ({payTotals.advance.depositBills})</span>
-                        <span className="text-emerald-600">₹{money2(payTotals.advance.deposits)}</span>
-                      </div>
-                      <div className="mt-1 text-[10px] font-semibold text-black/65">Deposits are in Cash / GPay; not revenue until the order is completed.</div>
-                    </StatCard>
-                  </div>
-                </StatSection>
-
-                <StatSection title="Revenue charts" sub={analyticsFilterName ? `${analyticsFilterName} bills only` : "The same bills as the figures above"}>
-                {/* Main Charts & Breakdowns */}
-                <div className="flex flex-col lg:grid lg:grid-cols-12 gap-4">
-                  {/* Left Chart Column */}
-                  <div className="col-span-8 w-full flex flex-col gap-4">
-                    {/* Revenue over the chosen period: same bills as the cards, so the bars add up to Total Revenue */}
-                    <div data-chart="trend" className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 shadow-sm hover:shadow-md transition-all flex flex-col min-h-[300px]">
-                      <h3 className="font-bold text-[#000000] text-sm mb-2">
-                        {analytics.trend.title}
-                        {analyticsFilterName && <span className="text-shop font-black"> · {analyticsFilterName}</span>}
-                      </h3>
-                      <div className="flex items-center gap-3 mb-6">
-                        <span className="text-xl font-black text-[#000000]">₹{analytics.trend.total.toLocaleString("en-IN")}</span>
-                        {analytics.trend.average > 0 && (
-                          <span className="bg-[#FFFFFF] border border-black/10 text-shop px-2 py-0.5 rounded text-[10px] font-bold">
-                            Avg ₹{Math.round(analytics.trend.average).toLocaleString("en-IN")} per {analytics.trend.unit} with sales
+                      {/* Card 2: GST Revenue */}
+                      <div className="bg-white border border-[#2F6FED]/30 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all">
+                        <div className="flex justify-between items-start mb-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                            GST Sales
                           </span>
-                        )}
+                          <div className="w-8 h-8 rounded-full bg-[#2F6FED]/10 flex items-center justify-center">
+                            <IndianRupee className="w-4 h-4 text-shop" />
+                          </div>
+                        </div>
+                        <div className="text-2xl font-black text-shop">
+                          ₹
+                          {gstRevenue.toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </div>
+                        <div className="text-[9px] text-[#000000] font-semibold mt-1">
+                          {gstOrdersCount} GST invoices
+                        </div>
                       </div>
-                      {analytics.totalBills === 0 ? (
+
+                      {/* Card 3: Non-GST Revenue */}
+                      <div className="bg-white border border-[#059669]/30 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all">
+                        <div className="flex justify-between items-start mb-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                            Non-GST Sales
+                          </span>
+                          <div className="w-8 h-8 rounded-full bg-[#059669]/10 flex items-center justify-center">
+                            <TrendingUp className="w-4 h-4 text-[#059669]" />
+                          </div>
+                        </div>
+                        <div className="text-2xl font-black text-[#059669]">
+                          + ₹
+                          {nonGstRevenue.toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </div>
+                        <div className="text-[9px] text-[#000000] font-semibold mt-1">
+                          {nonGstOrdersCount} non-GST bills
+                        </div>
+                      </div>
+
+                      {/* Card 4: Total Expenses */}
+                      <div className="bg-white border border-[#B91C1C]/30 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all">
+                        <div className="flex justify-between items-start mb-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                            Total Expenses
+                          </span>
+                          <div className="w-8 h-8 rounded-full bg-[#B91C1C]/10 flex items-center justify-center">
+                            <TrendingDown className="w-4 h-4 text-[#B91C1C]" />
+                          </div>
+                        </div>
+                        <div className="text-2xl font-black text-[#B91C1C]">
+                          − ₹
+                          {analyticsExpensesTotal.toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </div>
+                        <button
+                          onClick={() => setActiveTab("expenses")}
+                          className="text-[9px] text-[#B91C1C] font-bold mt-1 underline underline-offset-2 cursor-pointer hover:opacity-80 block"
+                        >
+                          Money out — Expense Tracker
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Formula Calculation Banner */}
+                    <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                          Calculation Formula
+                        </span>
+                        <span className="text-slate-600 font-semibold">
+                          GST (₹
+                          {gstRevenue.toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                          })}
+                          ) + Non-GST (₹
+                          {nonGstRevenue.toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                          })}
+                          ) − Expenses (₹
+                          {analyticsExpensesTotal.toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                          })}
+                          )
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <span className="text-slate-500">= Net Profit:</span>
+                        <span
+                          className={`font-black font-mono text-sm ${
+                            gstRevenue +
+                              nonGstRevenue -
+                              analyticsExpensesTotal >=
+                            0
+                              ? "text-emerald-600"
+                              : "text-rose-600"
+                          }`}
+                        >
+                          ₹
+                          {(
+                            gstRevenue +
+                            nonGstRevenue -
+                            analyticsExpensesTotal
+                          ).toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                          })}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Top 5x2 KPI Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+                  {/* Row 1 */}
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Total Revenue
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#10B981]/10 flex items-center justify-center">
+                        <IndianRupee className="w-3 h-3 text-[#10B981] animate-pulse" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      ₹
+                      {totalRevenueAmount.toLocaleString("en-IN", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      {analyticsGstFilter === "all"
+                        ? `GST (₹${gstRevenue.toLocaleString("en-IN")}) + Non-GST (₹${nonGstRevenue.toLocaleString("en-IN")})`
+                        : "POS + manual combined"}
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Completed Bills
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#10B981]/10 flex items-center justify-center">
+                        <Trophy className="w-3 h-3 text-[#10B981] animate-swing" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      {totalOrdersCount}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      POS + manual bills
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Offline Bills
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#06B6D4]/10 flex items-center justify-center">
+                        <IndianRupee className="w-3 h-3 text-[#06B6D4] animate-bounce" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      ₹
+                      {offlineRevenue.toLocaleString("en-IN", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Walk-in POS sales
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Online Bills
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#3E6F8E]/10 flex items-center justify-center">
+                        <IndianRupee className="w-3 h-3 text-[#3E6F8E] animate-float" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      ₹
+                      {onlineRevenue.toLocaleString("en-IN", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Online POS sales
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`grid grid-cols-1 sm:grid-cols-2 ${
+                    analyticsGstFilter === "all"
+                      ? "lg:grid-cols-4"
+                      : "lg:grid-cols-3"
+                  } gap-4 mb-8`}
+                >
+                  {/* Row 2 */}
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Total Offline Bills
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#1D4ED8]/10 flex items-center justify-center">
+                        <ShoppingBag className="w-3 h-3 text-[#1E3A8A] animate-pulse" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      {offlineOrders}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Walk-in POS orders
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Total Online Bills
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#3E6F8E]/10 flex items-center justify-center">
+                        <Globe className="w-3 h-3 text-[#3E6F8E] animate-float" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      {onlineOrders}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Online channel orders
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                        Total Items Sold
+                      </span>
+                      <div className="w-6 h-6 rounded-full bg-[#4A7FA0]/10 flex items-center justify-center">
+                        <Package className="w-3 h-3 text-[#4A7FA0] animate-pop" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-[#000000] mb-1">
+                      {totalItemsSold}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      From completed bills
+                    </div>
+                  </div>
+
+                  {/* Top Product - only shown in All Bills; omitted in GST and Non-GST */}
+                  {analyticsGstFilter === "all" && (
+                    <div className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                      <div className="flex justify-between items-start mb-3">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                          Top Product
+                        </span>
+                        <div className="w-6 h-6 rounded-full bg-[#EC4899]/10 flex items-center justify-center">
+                          <Trophy className="w-3 h-3 text-[#EC4899] animate-pop" />
+                        </div>
+                      </div>
+                      <div
+                        className="text-xl font-black text-[#000000] mb-1 truncate"
+                        title={topProduct}
+                      >
+                        {topProduct}
+                      </div>
+                      <div className="text-[9px] text-[#000000] font-semibold">
+                        Most sold item
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Money received by payment mode (split bills divided into Cash and GPay) */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
+                  {[
+                    { key: "cash", label: "Cash", amount: payTotals.cash, note: `${payTotals.cashBills} bill${payTotals.cashBills === 1 ? "" : "s"}`, color: "#10B981" },
+                    { key: "gpay", label: "GPay / UPI", amount: payTotals.gpay, note: `${payTotals.gpayBills} bill${payTotals.gpayBills === 1 ? "" : "s"}`, color: "#3E6F8E" },
+                    {
+                      key: "split",
+                      label: "Split",
+                      amount: payTotals.splitAmount,
+                      note: `${payTotals.splitBills} bill${payTotals.splitBills === 1 ? "" : "s"} · Cash ₹${formatINR(payTotals.splitCash)} + GPay ₹${formatINR(payTotals.splitGpay)}`,
+                      color: "#002A9A",
+                    },
+                  ].map((b) => (
+                    <div key={b.key} className="bg-white border border-black/10 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                      <div className="flex justify-between items-start mb-3">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#000000]">
+                          {b.label} Received
+                        </span>
+                        <div className="w-6 h-6 rounded-full flex items-center justify-center" style={{ backgroundColor: `${b.color}1A` }}>
+                          <IndianRupee className="w-3 h-3" style={{ color: b.color }} />
+                        </div>
+                      </div>
+                      <div className="text-xl font-black text-[#000000] mb-1">
+                        ₹
+                        {b.amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                      <div className="text-[9px] text-[#000000] font-semibold">{b.note}</div>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-500 font-semibold mb-4 px-1">
+                  Split bills are already included in the Cash and GPay boxes (the Split box shows how much of them came from split payments).
+                </p>
+
+                {/* Credit and Advance orders */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
+                  <div className="bg-white border border-blue-200 rounded-xl p-4 shadow-sm">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700">Credit Sales</span>
+                      <div className="w-6 h-6 rounded-full bg-blue-50 flex items-center justify-center">
+                        <IndianRupee className="w-3 h-3 text-blue-600" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-rose-600 mb-1">
+                      ₹{payTotals.credit.outstanding.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Outstanding · {payTotals.credit.outstandingBills} unpaid bill{payTotals.credit.outstandingBills === 1 ? "" : "s"}
+                    </div>
+                    <div className="mt-2 pt-2 border-t border-black/10 flex justify-between text-[10px] font-bold">
+                      <span>Collected ({payTotals.credit.collectedBills})</span>
+                      <span className="text-emerald-600">
+                        ₹{payTotals.credit.collected.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="text-[9px] text-slate-500 font-semibold mt-1">Collected credit is in Cash / GPay by how it was paid.</div>
+                  </div>
+
+                  <div className="bg-white border border-amber-200 rounded-xl p-4 shadow-sm">
+                    <div className="flex justify-between items-start mb-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Advance Orders</span>
+                      <div className="w-6 h-6 rounded-full bg-amber-50 flex items-center justify-center">
+                        <IndianRupee className="w-3 h-3 text-amber-600" />
+                      </div>
+                    </div>
+                    <div className="text-xl font-black text-amber-700 mb-1">
+                      ₹{payTotals.advance.pending.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                    <div className="text-[9px] text-[#000000] font-semibold">
+                      Balance pending · {payTotals.advance.pendingBills} open order{payTotals.advance.pendingBills === 1 ? "" : "s"}
+                    </div>
+                    <div className="mt-2 pt-2 border-t border-black/10 flex justify-between text-[10px] font-bold">
+                      <span>Deposits received ({payTotals.advance.depositBills})</span>
+                      <span className="text-emerald-600">
+                        ₹{payTotals.advance.deposits.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="text-[9px] text-slate-500 font-semibold mt-1">Deposits are in Cash / GPay; not revenue until the order is completed.</div>
+                  </div>
+                </div>
+
+                {/* Main Charts & Breakdowns */}
+                <div className="flex flex-col lg:grid lg:grid-cols-12 gap-6">
+                  {/* Left Chart Column */}
+                  <div className="col-span-8 w-full flex flex-col gap-6">
+                    {/* Monthly Revenue Trend Chart */}
+                    <div className="bg-white border border-black/10 rounded-xl p-6 shadow-sm hover:shadow-md transition-all flex flex-col min-h-[300px]">
+                      <div className="flex justify-between items-center mb-6">
+                        <div>
+                          <h3 className="font-bold text-[#000000] text-sm mb-2 flex items-center">
+                            Revenue Trend This Year{" "}
+                            <span className="text-shop font-black ml-1.5">
+                              {now.getFullYear()}
+                            </span>
+                          </h3>
+                          <div className="flex items-center gap-3">
+                            <span className="text-xl font-black text-[#000000]">
+                              ₹{totalYearRevenue.toLocaleString()}
+                            </span>
+                            {avgMonthRevenue > 0 && (
+                              <span className="bg-[#FFFFFF] border border-black/10 text-shop px-2 py-0.5 rounded text-[10px] font-bold">
+                                Avg ₹
+                                {Math.round(avgMonthRevenue).toLocaleString()}
+                                /mo
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {orders.length === 0 ? (
                         <div className="flex-1 flex items-center justify-center text-[#000000] text-sm font-semibold">
-                          No completed bills for the selected filters.
+                          Process orders to see yearly revenue trend.
                         </div>
                       ) : (
                         <div className="flex-1 overflow-x-auto scrollbar-thin pb-2">
-                          <div
-                            className="flex items-end justify-between px-1 gap-1 relative mt-4 h-[170px] pt-10"
-                            style={{ minWidth: `${Math.max(260, analytics.trend.bars.length * 22)}px` }}
-                          >
-                            {analytics.trend.bars.map((b) => (
-                              <div key={b.key} className="flex flex-col items-center gap-1.5 w-full group/bar relative outline-none" tabIndex={0}>
-                                <span className="text-[8px] font-black text-shop h-3 flex items-end whitespace-nowrap">{shortRupees(b.value)}</span>
-                                <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-[#001F73] text-white text-[10px] font-bold px-2 py-1.5 rounded-lg opacity-0 group-hover/bar:opacity-100 group-focus/bar:opacity-100 transition-all duration-200 whitespace-nowrap pointer-events-none z-10 shadow-lg">
-                                  <div className="text-[9px] text-white/70 font-semibold mb-0.5">{b.title}</div>
-                                  ₹{b.value.toLocaleString("en-IN")}
+                          <div className="flex items-end justify-between px-2 gap-1 relative mt-4 min-w-[500px] h-[170px] pt-10">
+                            {monthNames.map((month, i) => (
+                              <div
+                                key={month}
+                                className="flex flex-col items-center gap-1.5 w-full group/bar relative outline-none"
+                                tabIndex={0}
+                              >
+                                {/* Monthly sales text on top for mobile/visibility */}
+                                <span className="text-[8px] font-black text-shop h-3 flex items-end">
+                                  {monthRevenue[i] > 0
+                                    ? monthRevenue[i] >= 1000
+                                      ? `₹${(monthRevenue[i] / 1000).toFixed(1)}k`
+                                      : `₹${monthRevenue[i]}`
+                                    : ""}
+                                </span>
+
+                                {/* Tooltip */}
+                                <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-[#1E3A8A] text-white text-[10px] font-bold px-2 py-1.5 rounded-lg opacity-0 group-hover/bar:opacity-100 group-focus/bar:opacity-100 transition-all duration-200 whitespace-nowrap pointer-events-none z-10 shadow-lg">
+                                  <div className="text-[9px] text-white/70 font-semibold mb-0.5">
+                                    {monthNames[i]}
+                                  </div>
+                                  ₹{(monthRevenue[i] || 0).toLocaleString()}
+                                  <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-[#000000]"></div>
                                 </div>
                                 <div
-                                  className="w-full max-w-[24px] bg-[#002A9A] rounded-t-sm transition-all duration-700 group-hover/bar:bg-[#2F6FED] cursor-pointer min-h-[4px]"
-                                  style={{ height: `${Math.max(4, (b.value / analytics.trend.max) * 90)}px` }}
+                                  className="w-full max-w-[24px] bg-[#1D4ED8] rounded-t-sm transition-all duration-1000 group-hover/bar:bg-[#2F6FED] cursor-pointer min-h-[4px]"
+                                  style={{
+                                    height: `${Math.max(4, (monthRevenue[i] / maxMonthRevenue) * 100)}px`,
+                                  }}
                                 />
-                                <span className={`${analytics.trend.bars.length > 14 ? "text-[8px]" : "text-[10px]"} font-bold text-[#000000] uppercase whitespace-nowrap`}>
-                                  {b.label}
+                                <span className="text-[10px] font-bold text-[#000000] uppercase">
+                                  {month}
                                 </span>
                               </div>
                             ))}
@@ -7922,31 +8830,64 @@ export default function POSBilling() {
                       )}
                     </div>
 
-                    {/* The same revenue by day of the week */}
-                    <div data-chart="weekday" className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 shadow-sm hover:shadow-md transition-all flex flex-col min-h-[250px]">
-                      <h3 className="font-bold text-[#000000] text-sm">
-                        Revenue by Day of the Week
-                        {analyticsFilterName && <span className="text-shop font-black"> · {analyticsFilterName}</span>}
-                      </h3>
-                      <p className="text-[10px] text-[#000000] font-semibold mt-1 mb-6">
-                        ₹{analytics.totalRevenue.toLocaleString("en-IN")} total
-                      </p>
-                      {analytics.totalBills === 0 ? (
+                    {/* Weekly Revenue Bar Chart */}
+                    <div className="bg-white border border-black/10 rounded-xl p-6 shadow-sm hover:shadow-md transition-all flex flex-col min-h-[250px]">
+                      <div className="flex justify-between items-center mb-6">
+                        <div>
+                          <h3 className="font-bold text-[#000000] text-sm flex items-center">
+                            Revenue This Week{" "}
+                            <span className="text-shop font-black ml-1.5">
+                              (Week {currentWeekNumber} of {now.getFullYear()})
+                            </span>
+                          </h3>
+                          <p className="text-[10px] text-[#000000] font-semibold mt-1">
+                            ₹
+                            {weekRevenue
+                              .reduce((a, b) => a + b, 0)
+                              .toLocaleString()}{" "}
+                            total
+                          </p>
+                        </div>
+                      </div>
+
+                      {orders.length === 0 ? (
                         <div className="flex-1 flex items-center justify-center text-[#000000] text-sm font-semibold">
-                          No completed bills for the selected filters.
+                          Process orders to see weekly revenue.
                         </div>
                       ) : (
                         <div className="flex-1 flex items-end justify-between px-2 gap-2">
-                          {DAY_NAMES.map((day, i) => (
-                            <div key={day} title={`${day}: ₹${analytics.weekday[i].toLocaleString("en-IN")}`} className="flex flex-col items-center gap-3 w-full group/bar relative outline-none" tabIndex={0}>
-                              <span className="text-[9px] font-black text-shop h-3">{shortRupees(analytics.weekday[i])}</span>
-                              <div className="w-full max-w-[20px] h-32 bg-[#F3F4F6] rounded-full relative overflow-hidden">
+                          {dayNames.map((day, i) => (
+                            <div
+                              key={day}
+                              className="flex flex-col items-center gap-3 w-full group/bar relative outline-none"
+                              tabIndex={0}
+                            >
+                              <span className="text-[9px] font-black text-shop">
+                                {weekRevenue[i] > 0
+                                  ? `₹${weekRevenue[i] >= 1000 ? (weekRevenue[i] / 1000).toFixed(1) + "k" : weekRevenue[i]}`
+                                  : ""}
+                              </span>
+
+                              {/* Tooltip for exact weekly revenue */}
+                              <div className="absolute bottom-[52px] mb-2 left-1/2 -translate-x-1/2 bg-[#1E3A8A] text-white text-[10px] font-bold px-2 py-1.5 rounded-lg opacity-0 group-hover/bar:opacity-100 group-focus/bar:opacity-100 transition-all duration-200 whitespace-nowrap pointer-events-none z-10 shadow-lg">
+                                <div className="text-[9px] text-white/70 font-semibold mb-0.5">
+                                  {dayNames[i]}
+                                </div>
+                                ₹{(weekRevenue[i] || 0).toLocaleString()}
+                                <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-[#000000]"></div>
+                              </div>
+
+                              <div className="w-full max-w-[20px] h-32 bg-[#F3F4F6] rounded-full relative overflow-hidden cursor-pointer">
                                 <div
-                                  className="absolute bottom-0 w-full bg-[#002A9A] rounded-full transition-all duration-700 group-hover/bar:bg-[#6E9DB8]"
-                                  style={{ height: `${(analytics.weekday[i] / analytics.maxWeekday) * 100}%` }}
+                                  className="absolute bottom-0 w-full bg-[#1D4ED8] rounded-full transition-all duration-1000 group-hover/bar:bg-[#6E9DB8]"
+                                  style={{
+                                    height: `${(weekRevenue[i] / maxWeekRevenue) * 100}%`,
+                                  }}
                                 />
                               </div>
-                              <span className="text-[10px] font-bold text-[#000000] uppercase">{day}</span>
+                              <span className="text-[10px] font-bold text-[#000000] uppercase">
+                                {day}
+                              </span>
                             </div>
                           ))}
                         </div>
@@ -7955,32 +8896,32 @@ export default function POSBilling() {
                   </div>
 
                   {/* Right Column (Breakdowns) */}
-                  <div className="col-span-4 w-full flex flex-col gap-4">
+                  <div className="col-span-4 w-full flex flex-col gap-6">
                     {/* Order Source Breakdown */}
-                    <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 shadow-sm hover:shadow-md transition-all">
+                    <div className="bg-white border border-black/10 rounded-xl p-6 shadow-sm hover:shadow-md transition-all">
                       <h3 className="font-bold text-[#000000] mb-4 text-sm">
                         Order Source
                       </h3>
-                      {analytics.totalBills === 0 ? (
+                      {totalOrdersCount === 0 ? (
                         <div className="text-center text-[#000000] text-sm font-semibold py-6">
                           No orders yet.
                         </div>
                       ) : (
                         <>
                           <div className="flex items-center gap-3 mb-4">
-                            <span className="text-[10px] font-bold text-[#001F73] uppercase tracking-wider w-14">
+                            <span className="text-[10px] font-bold text-[#1E3A8A] uppercase tracking-wider w-14">
                               Offline
                             </span>
                             <div className="flex-1 h-2.5 bg-[#F3F4F6] rounded-full overflow-hidden">
                               <div
-                                className="h-full bg-[#002A9A] rounded-full transition-all duration-700"
+                                className="h-full bg-[#1D4ED8] rounded-full transition-all duration-700"
                                 style={{
-                                  width: `${(analytics.offline.count / analytics.totalBills) * 100}%`,
+                                  width: `${(offlineOrders / totalOrdersCount) * 100}%`,
                                 }}
                               />
                             </div>
                             <span className="text-[11px] font-black text-[#000000] w-8 text-right">
-                              {analytics.offline.count}
+                              {offlineOrders}
                             </span>
                           </div>
                           <div className="flex items-center gap-3">
@@ -7991,12 +8932,12 @@ export default function POSBilling() {
                               <div
                                 className="h-full bg-[#00A86B] rounded-full transition-all duration-700"
                                 style={{
-                                  width: `${(analytics.online.count / analytics.totalBills) * 100}%`,
+                                  width: `${(onlineOrders / totalOrdersCount) * 100}%`,
                                 }}
                               />
                             </div>
                             <span className="text-[11px] font-black text-[#000000] w-8 text-right">
-                              {analytics.online.count}
+                              {onlineOrders}
                             </span>
                           </div>
                         </>
@@ -8004,7 +8945,7 @@ export default function POSBilling() {
                     </div>
 
                     {/* Top Items by Revenue */}
-                    <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 shadow-sm hover:shadow-md transition-all flex-1">
+                    <div className="bg-white border border-black/10 rounded-xl p-6 shadow-sm hover:shadow-md transition-all flex-1">
                       <h3 className="font-bold text-[#000000] text-sm mb-4">
                         Top Items by Revenue
                       </h3>
@@ -8033,7 +8974,7 @@ export default function POSBilling() {
                                 </div>
                                 <div className="h-1.5 bg-[#F3F4F6] rounded-full overflow-hidden">
                                   <div
-                                    className="h-full bg-[#002A9A] rounded-full transition-all duration-700"
+                                    className="h-full bg-[#1D4ED8] rounded-full transition-all duration-700"
                                     style={{
                                       width: `${(item.revenue / topItems[0].revenue) * 100}%`,
                                     }}
@@ -8050,7 +8991,6 @@ export default function POSBilling() {
                     </div>
                   </div>
                 </div>
-                </StatSection>
               </>
             )}
 
@@ -8063,7 +9003,7 @@ export default function POSBilling() {
                     </h3>
                     <button
                       onClick={exportProductsExcel}
-                      className="text-[10px] font-black uppercase tracking-wider border-2 border-[#002A9A] text-[#002A9A] bg-white hover:bg-[#002A9A]/10 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
+                      className="text-[10px] font-black uppercase tracking-wider border-2 border-[#1D4ED8] text-[#1D4ED8] bg-white hover:bg-[#1D4ED8]/10 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Download className="w-3.5 h-3.5" /> Export Excel
                     </button>
@@ -8075,7 +9015,7 @@ export default function POSBilling() {
                     <input
                       type="text"
                       placeholder="Search product..."
-                      className="text-xs font-semibold bg-transparent border-none outline-none focus:ring-0 text-[#000000] placeholder:text-[#000000]/65 w-full sm:w-[180px]"
+                      className="text-xs font-semibold bg-transparent border-none outline-none focus:ring-0 text-[#000000] placeholder:text-[#000000]/50 w-full sm:w-[180px]"
                       value={productSearchQuery}
                       onChange={(e) => setProductSearchQuery(e.target.value)}
                     />
@@ -8088,8 +9028,8 @@ export default function POSBilling() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse max-md:block">
-                      <thead className="max-md:hidden">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
                         <tr className="bg-[#FFFFFF] border-b border-black/10">
                           <th className="p-3 text-[10px] font-black text-black uppercase tracking-wider">
                             Rank
@@ -8108,7 +9048,7 @@ export default function POSBilling() {
                           </th>
                         </tr>
                       </thead>
-                      <tbody className="max-md:block">
+                      <tbody>
                         {Object.values(itemSales).filter((item) =>
                           item.name
                             .toLowerCase()
@@ -8132,31 +9072,31 @@ export default function POSBilling() {
                             .sort((a, b) => b.revenue - a.revenue)
                             .map((item, idx) => {
                               const share =
-                                analytics.totalRevenue > 0
-                                  ? (item.revenue / analytics.totalRevenue) * 100
+                                totalRevenueAmount > 0
+                                  ? (item.revenue / totalRevenueAmount) * 100
                                   : 0;
                               return (
                                 <tr
                                   key={item.name}
-                                  className="border-b border-transparent max-md:border-black/10 hover:bg-[#FFFFFF]/50 transition-colors max-md:grid max-md:grid-cols-[1.25rem_minmax(0,1fr)_auto] max-md:gap-x-2 max-md:gap-y-1.5 max-md:py-3"
+                                  className="border-b border-transparent hover:bg-[#FFFFFF]/50 transition-colors"
                                 >
-                                  <td className="p-3 max-md:p-0 max-md:order-1 text-xs font-black text-[#000000]">
+                                  <td className="p-3 text-xs font-black text-[#000000]">
                                     {idx + 1}
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-2 text-xs font-bold text-[#000000]">
+                                  <td className="p-3 text-xs font-bold text-[#000000]">
                                     {item.name}
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-5 text-xs font-bold text-[#000000] text-right">
+                                  <td className="p-3 text-xs font-bold text-[#000000] text-right">
                                     {item.qty} pcs
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-3 text-xs font-black text-shop text-right">
+                                  <td className="p-3 text-xs font-black text-shop text-right">
                                     ₹{item.revenue.toLocaleString()}
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-4 max-md:col-start-2 md:w-1/4">
+                                  <td className="p-3 w-1/4">
                                     <div className="flex items-center gap-3">
                                       <div className="flex-1 h-2 bg-[#F3F4F6] rounded-full overflow-hidden">
                                         <div
-                                          className="h-full bg-gradient-to-r from-[#002A9A] to-[#2F6FED] rounded-full"
+                                          className="h-full bg-gradient-to-r from-[#1D4ED8] to-[#2F6FED] rounded-full"
                                           style={{ width: `${share}%` }}
                                         />
                                       </div>
@@ -8250,7 +9190,7 @@ export default function POSBilling() {
                       <input
                         type="text"
                         placeholder="Search code/mobile/amount..."
-                        className="text-xs font-semibold bg-transparent border-none outline-none focus:ring-0 text-[#000000] placeholder:text-[#000000]/65 w-full sm:w-[220px]"
+                        className="text-xs font-semibold bg-transparent border-none outline-none focus:ring-0 text-[#000000] placeholder:text-[#000000]/50 w-full sm:w-[220px]"
                         value={couponSearchQuery}
                         onChange={(e) => setCouponSearchQuery(e.target.value)}
                       />
@@ -8264,8 +9204,8 @@ export default function POSBilling() {
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse max-md:block">
-                        <thead className="max-md:hidden">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
                           <tr className="bg-[#FFFFFF] border-b border-black/10">
                             <th className="p-3 text-[10px] font-black text-black uppercase tracking-wider">
                               Transaction ID
@@ -8281,7 +9221,7 @@ export default function POSBilling() {
                             </th>
                           </tr>
                         </thead>
-                        <tbody className="max-md:block">
+                        <tbody>
                           {analyticsFilteredOrders
                             .filter((o) => o.discount > 0)
                             .filter((o) => {
@@ -8289,7 +9229,7 @@ export default function POSBilling() {
                               const couponCode =
                                 getCouponCodeForOrder(o).toLowerCase();
                               return (
-                                String(o.invoiceNo || o.invoice_no || o.id).toLowerCase().includes(q) ||
+                                o.id.toLowerCase().includes(q) ||
                                 couponCode.includes(q) ||
                                 (o.customerPhone || "").includes(q) ||
                                 o.discount.toString().includes(q) ||
@@ -8312,7 +9252,7 @@ export default function POSBilling() {
                                 const couponCode =
                                   getCouponCodeForOrder(o).toLowerCase();
                                 return (
-                                  String(o.invoiceNo || o.invoice_no || o.id).toLowerCase().includes(q) ||
+                                  o.id.toLowerCase().includes(q) ||
                                   couponCode.includes(q) ||
                                   (o.customerPhone || "").includes(q) ||
                                   o.discount.toString().includes(q) ||
@@ -8322,19 +9262,18 @@ export default function POSBilling() {
                               .map((order) => (
                                 <tr
                                   key={order.id}
-                                  className="border-b border-transparent max-md:border-black/10 hover:bg-[#FFFFFF]/50 transition-colors max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:gap-y-1.5 max-md:py-3"
+                                  className="border-b border-transparent hover:bg-[#FFFFFF]/50 transition-colors"
                                 >
-                                  <td className="p-3 max-md:p-0 max-md:order-1 text-xs font-semibold text-[#000000]">
+                                  <td className="p-3 text-xs font-semibold text-[#000000]">
                                     {order.invoiceNo || order.invoice_no || order.id}
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-3 text-xs font-mono font-bold text-[#000000]">
+                                  <td className="p-3 text-xs font-mono font-bold text-[#000000]">
                                     {order.customerPhone || "-"}
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-2 text-xs font-bold text-right text-[#000000]">
+                                  <td className="p-3 text-xs font-bold text-right text-[#000000]">
                                     ₹{order.grandTotal.toLocaleString()}
                                   </td>
-                                  <td className="p-3 max-md:p-0 max-md:order-4 text-xs font-black text-[#001F73] text-right">
-                                    <span className="font-semibold text-black md:hidden">Discount </span>
+                                  <td className="p-3 text-xs font-black text-[#1E3A8A] text-right">
                                     -₹{order.discount.toLocaleString()}
                                   </td>
                                 </tr>

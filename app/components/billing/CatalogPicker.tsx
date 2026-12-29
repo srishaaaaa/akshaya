@@ -9,7 +9,7 @@ import { formatBaseQty, measureOf, type Unit } from "@/lib/inventory";
 export type PickerEntry = {
   id: string;
   baseId?: string;
-  name: string; // "Papaya Powder – Loose", "Turmeric – 100 g Packet"
+  name: string; // "Peeled Garlic – Loose", "Whole Garlic – 1 kg Packet"
   variantName?: string;
   productName: string;
   category?: string;

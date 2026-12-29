@@ -20,7 +20,7 @@ DECLARE
   v_failed BOOLEAN;
 BEGIN
   -- Packaged: three sizes, three different photos.
-  INSERT INTO products (name, item_type) VALUES ('Image Test Turmeric', 'product') RETURNING id INTO v_pack;
+  INSERT INTO products (name, item_type) VALUES ('Image Test Peeled Garlic', 'product') RETURNING id INTO v_pack;
   PERFORM rnr_save_stock_items(v_pack, '[
     {"sell_type":"PACKAGED","unit":"kg","pack_size":1,"pack_type":"packet","selling_price":700,"opening_qty":5,"sort_order":1,"image_url":"https://x.test/a.jpg"},
     {"sell_type":"PACKAGED","unit":"kg","pack_size":2,"pack_type":"packet","selling_price":1300,"opening_qty":5,"sort_order":2,"image_url":"https://x.test/b.jpg"},

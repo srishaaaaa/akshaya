@@ -13,7 +13,7 @@ function secret(): string {
   // SESSION_SECRET is best; otherwise a server-only value built from the env passcodes.
   return (
     process.env.SESSION_SECRET ||
-    `rnr:${process.env.ADMIN_PASSCODE || "admin123"}:${process.env.STAFF_PASSCODE || process.env.NEXT_PUBLIC_STAFF_PASSCODE || "staff123"}:${process.env.NEXT_PUBLIC_SUPABASE_URL || ""}`
+    `akshaya:${process.env.ADMIN_PASSCODE || "admin123"}:${process.env.STAFF_PASSCODE || process.env.NEXT_PUBLIC_STAFF_PASSCODE || "staff123"}:${process.env.NEXT_PUBLIC_SUPABASE_URL || ""}`
   );
 }
 
