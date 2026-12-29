@@ -28,6 +28,7 @@ Invoices follow the Akshaya Products bill book: GSTIN, M/s., Party GST No., and 
    4. `supabase_migrations/2026-12-29_random_invoice_numbers.sql` (INV-2026-XXXXX / QT-2026-XXXXX numbering)
    5. `supabase_migrations/2026-12-30_loose_variants.sql` (several named loose variants per product, e.g. Big / Medium / Small)
    6. `supabase_migrations/2026-12-30_reduce_egress.sql` (bills download only what changed; photos limited to 1 MB images, no PDFs or other files stored)
+   7. `supabase_migrations/2026-12-30_quotation_to_advance.sql` (a quotation turned into an advance order is marked Converted)
 4. `npm run dev`
 
 Theme: blue and white. Shop details are editable in Store Settings.

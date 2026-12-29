@@ -178,7 +178,7 @@ import CustomerRatesEditor from "@/app/components/CustomerRatesEditor";
 import CustomersCRM from "@/app/components/CustomersCRM";
 import InvoiceModal from "@/app/components/InvoiceModal";
 import PrintSettingsModal from "@/app/components/PrintSettingsModal";
-import { checkCoupon, adjustProductStock, fetchQuotations, markQuotationConverted } from "@/app/pos/actions";
+import { checkCoupon, adjustProductStock, fetchQuotations } from "@/app/pos/actions";
 import QuotationCreatedModal from "@/app/components/quotations/QuotationCreatedModal";
 import QuotationDetailsModal from "@/app/components/quotations/QuotationDetailsModal";
 import { orderSources } from "@/lib/orderSource";
@@ -2337,6 +2337,7 @@ export default function POSBilling() {
         deliveryFee: Number(deliveryFee) || 0,
         saleType,
         customerGstin: customerGstin.trim().toUpperCase() || null,
+        quotationId: convertingQuotation?.id || null,
         items: withLineTax(items).map((i) => ({
           gst_rate: Number(i.gst_rate) || 0,
           tax_mode: i.tax_mode,
@@ -2361,9 +2362,9 @@ export default function POSBilling() {
       const advId = savedAdvance.advanceOrderId;
       pendingAdvanceRef.current = null;
       // Made from a quotation: the quotation is now converted, to this advance's INV number.
+      // (The server marked it while saving the advance.)
       if (convertingQuotation) {
-        const conv = await markQuotationConverted(convertingQuotation.id, advId);
-        if (!conv.success) toast.error(`Advance saved, but quotation ${convertingQuotation.quotation_no} could not be marked converted: ${conv.error}`);
+        if (savedAdvance.quotationError) toast.error(`Advance saved, but quotation ${convertingQuotation.quotation_no} could not be marked converted: ${savedAdvance.quotationError}`);
         setConvertingQuotation(null);
       }
 

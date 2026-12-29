@@ -8,6 +8,7 @@ import { validateCoupon } from "@/lib/services/couponService";
 import { clearRoleCookie, currentRole, setRoleCookie } from "@/lib/session";
 import { getQuotation, listQuotations, saveQuotation as storeSaveQuotation } from "@/lib/quotationStore";
 import type { Quotation, QuotationInput } from "@/lib/quotations";
+import { friendlyQuotationError } from "@/lib/quotations";
 import { gstinProblem } from "@/lib/gst";
 import type { SettlementPayment } from "@/lib/completeOrder";
 import { Product, ProductVariant, OrderWithRelations, CartItem, Expense, PaymentMode, Category, AdvanceOrderWithRelations, AdvanceOrderStatus, StockItemInput, StockAdjustType } from "@/lib/types";
@@ -623,6 +624,8 @@ export async function createAdvanceOrder(payload: {
   deliveryFee?: number;
   saleType?: 'RETAIL' | 'WHOLESALE' | null;
   customerGstin?: string | null;
+  /** Made from this quotation: it is marked Converted (to this advance) as part of saving. */
+  quotationId?: string | null;
   items: {
     product_id: string | null;
     snapshot_name: string;
@@ -640,7 +643,7 @@ export async function createAdvanceOrder(payload: {
     hsn_code?: string | null;
     price_type?: string | null;
   }[];
-}): Promise<{ advanceOrderId: string; error?: string }> {
+}): Promise<{ advanceOrderId: string; error?: string; quotationError?: string }> {
   const fail = (error: string) => ({ advanceOrderId: '', error });
   const role = await currentRole();
   if (!role) return fail(LOGIN_AGAIN);
@@ -649,7 +652,8 @@ export async function createAdvanceOrder(payload: {
     if (why) return fail(why);
   }
   try {
-    const result = await dbStore.createAdvanceOrder({ ...payload, actor: role }, async () => {
+    const { quotationId, ...advance } = payload;
+    const result = await dbStore.createAdvanceOrder({ ...advance, actor: role }, async () => {
       // Checked on the server too, so an expired or used-up coupon cannot slip through from the browser.
       if (!payload.couponCode) return;
       const check = await validateCoupon(payload.couponCode, Number(payload.subtotal) || 0, payload.customerPhone || undefined);
@@ -657,6 +661,11 @@ export async function createAdvanceOrder(payload: {
     });
     // With the updated database the coupon was counted while saving (once, same transaction).
     if (!result.duplicate && !result.couponRecorded) await recordCouponUse(payload.couponCode);
+    // Also on a retry (duplicate): the quotation must end up Converted to this advance either way.
+    if (quotationId) {
+      const conv = await convertQuotationTo(quotationId, result.advanceOrderId, role);
+      if (!conv.success) return { advanceOrderId: result.advanceOrderId, quotationError: conv.error };
+    }
     return { advanceOrderId: result.advanceOrderId };
   } catch (e) {
     console.error('createAdvanceOrder failed:', e);
@@ -969,14 +978,24 @@ export async function saveQuotation(input: QuotationInput): Promise<{ quotation?
 export async function markQuotationConverted(quotationId: string, invoiceNo: string): Promise<{ success: boolean; error?: string }> {
   const role = await currentRole();
   if (!role) return { success: false, error: "Please log out and log in again." };
+  return convertQuotationTo(quotationId, invoiceNo, role);
+}
+
+/** Marks a quotation Converted to a bill / advance number (an already converted one is left as it is). */
+async function convertQuotationTo(quotationId: string, invoiceNo: string, actor: string | null): Promise<{ success: boolean; error?: string }> {
   if (!isSupabaseConfigured || !quotationId || !invoiceNo) return { success: false, error: "Nothing to update" };
   try {
-    const { error } = await supabase
-      .from("quotations")
-      .update({ status: "CONVERTED", converted_invoice_no: invoiceNo, converted_at: new Date().toISOString() })
-      .eq("id", quotationId)
-      .neq("status", "CONVERTED");
-    if (error) throw error;
+    // The app may only read quotations: the database function checks the number and makes the change.
+    const { error } = await supabase.rpc("akshaya_mark_quotation_converted", {
+      p_quotation_id: quotationId,
+      p_invoice_no: invoiceNo,
+      p_actor: actor,
+    });
+    if (error) {
+      if (/akshaya_mark_quotation_converted|schema cache|PGRST202/i.test(error.message || "") || error.code === "PGRST202")
+        return { success: false, error: "Run supabase_migrations/2026-12-30_quotation_to_advance.sql in Supabase, then try again." };
+      return { success: false, error: friendlyQuotationError(error) };
+    }
     return { success: true };
   } catch (e) {
     return { success: false, error: (e as Error)?.message || String(e) };
