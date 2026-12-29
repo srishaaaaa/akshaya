@@ -1286,25 +1286,100 @@ export default function CustomersCRM({
     );
   }
 
-  const chips: [Status, string][] = [
-    ["all", "All"],
+  const showTabs: [Status, string][] = [
+    ["all", "All customers"],
     ["due", "Credit due"],
     ["advance", "Open advance"],
     ["rates", "Special rates"],
     ["gst", "Has GST no."],
-    ["new", "New (30 days)"],
     ["inactive", "Not seen 30+ days"],
   ];
   const tierOrder: Tier[] = ["top", "regular", "new", "occasional", "lapsed", "none"];
   const listPl = periodLabel(period, fromDate, toDate);
+  const initials = (c: Customer) =>
+    (c.name || "")
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase())
+      .join("") || "#";
+  const daysAgo = (iso: string) => {
+    if (!iso) return "";
+    const d = daysBetween(iso, new Date().toISOString());
+    return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`;
+  };
+  const selectCls = `${control} h-10 w-full cursor-pointer`;
+
+  /** Outstanding and open advances of a customer, as clear pills (or "All clear"). */
+  const pending = (c: Customer) => {
+    const adv = openAdvances(c);
+    if (c.outstanding <= 0 && !adv) {
+      return <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-700">All clear</span>;
+    }
+    return (
+      <div className="flex flex-wrap gap-1.5">
+        {c.outstanding > 0 && (
+          <button
+            type="button"
+            title="See the unpaid credit bills"
+            onClick={(e) => {
+              e.stopPropagation();
+              openCustomer(c.phone, "due");
+            }}
+            className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-rose-700 hover:bg-rose-100 cursor-pointer"
+          >
+            {inr(c.outstanding)} due
+          </button>
+        )}
+        {adv > 0 && (
+          <button
+            type="button"
+            title="See the open advance orders"
+            onClick={(e) => {
+              e.stopPropagation();
+              openCustomer(c.phone, "openadvance");
+            }}
+            className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-amber-800 hover:bg-amber-100 cursor-pointer"
+          >
+            {adv} advance · {inr(c.advanceHeld)}
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const nameBlock = (c: Customer, st: ReturnType<typeof statsOf>) => {
+    const rc = rateCount(c.phone);
+    return (
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#E6EEFD] text-xs font-black text-[#002A9A]">{initials(c)}</span>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-sm font-bold text-black">{c.name || "Unnamed customer"}</span>
+            <TierBadge tier={tierOf(c)} />
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold text-black/50">
+            <span>+91 {c.phone}</span>
+            {rc > 0 && <Flag cls="bg-sky-50 text-sky-800">{rc} special rate{rc === 1 ? "" : "s"}</Flag>}
+            {st.gstBills > 0 && <Flag cls="bg-violet-50 text-violet-800">{st.gstBills} GST bill{st.gstBills === 1 ? "" : "s"}</Flag>}
+            {c.partyGst && <Flag cls="bg-black/[0.04] text-black/60">GST {c.partyGst}</Flag>}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
-        <p className="text-xs font-bold text-black/60">
-          Figures for <span className="text-[#002A9A]">{listPl}</span>
-          {period !== "all" && " · only customers who bought in this period"}
-        </p>
+      {/* Period */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-black/10 bg-white p-4 shadow-sm xl:flex-row xl:items-center xl:justify-between">
+        <div>
+          <p className="text-sm font-black text-black">Customers</p>
+          <p className="text-[11px] font-semibold text-black/55">
+            Figures for <span className="font-black text-[#002A9A]">{listPl}</span>
+            {period !== "all" ? " · only customers who bought in this period" : " · press a customer to see their dashboard and bills"}
+          </p>
+        </div>
         <PeriodFilterBar
           period={period}
           from={fromDate}
@@ -1317,47 +1392,32 @@ export default function CustomersCRM({
         />
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
-        {tile(Users, filtersOn ? "Customers shown" : "Customers", String(totals.count))}
-        {tile(Receipt, "Bills", String(totals.bills))}
-        {tile(IndianRupee, "Total billed", inr(totals.billed))}
-        {tile(Package, "Kg bought", kgText(totals.kg))}
-        {tile(Wallet, "Outstanding", inr(totals.outstanding), totals.outstanding > 0 ? "text-rose-700" : "", () => setStatus("due"), status === "due")}
-        {tile(CalendarClock, "Advance held", inr(totals.advanceHeld), "", () => setStatus("advance"), status === "advance")}
+      {/* Summary */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {tile(Users, filtersOn ? "Customers shown" : "Customers", String(totals.count), "", undefined, false, `${tierCounts.new || 0} new · ${tierCounts.lapsed || 0} inactive`)}
+        {tile(IndianRupee, "Total billed", inr(totals.billed), "", undefined, false, `${totals.bills} bill${totals.bills === 1 ? "" : "s"} · ${kgText(totals.kg)}`)}
+        {tile(Wallet, "Outstanding", inr(totals.outstanding), totals.outstanding > 0 ? "text-rose-700" : "text-emerald-700", () => setStatus(status === "due" ? "all" : "due"), status === "due", `${counts.due} customer${counts.due === 1 ? "" : "s"} with credit due`)}
+        {tile(CalendarClock, "Advance held", inr(totals.advanceHeld), totals.advanceHeld > 0 ? "text-amber-700" : "", () => setStatus(status === "advance" ? "all" : "advance"), status === "advance", `${counts.advance} customer${counts.advance === 1 ? "" : "s"} with open advances`)}
       </div>
 
-      {/* Customer types: press one to list only those customers */}
-      <div className="flex flex-wrap gap-2">
-        {tierOrder.map((t) => (
-          <button
-            key={t}
-            type="button"
-            title={TIER_META[t].hint}
-            onClick={() => setTierFilter(tierFilter === t ? "all" : t)}
-            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
-              tierFilter === t ? "border-[#002A9A] bg-[#002A9A] text-white" : "border-black/10 bg-white hover:bg-black/[0.03]"
-            }`}
-          >
-            <span className={`h-2.5 w-2.5 rounded-full border ${TIER_META[t].cls}`} />
-            <span className="text-[11px] font-black uppercase tracking-wider">{TIER_META[t].label}</span>
-            <span className={`rounded-full px-1.5 text-[10px] font-black ${tierFilter === t ? "bg-white/20" : "bg-black/5"}`}>{tierCounts[t] || 0}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* Filters */}
-      <div className="space-y-3 rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
-        <div className="flex flex-col lg:flex-row gap-2">
+      {/* Find & filter */}
+      <div className="space-y-4 rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
+        <div className="flex flex-col gap-2 md:flex-row">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-black/40" />
             <input
-              className="w-full rounded-xl border border-black/10 bg-white py-2.5 pl-9 pr-3 text-sm font-semibold outline-none focus:border-[#2F6FED]"
-              placeholder="Search name, mobile, GST no., address or bill no."
+              className="h-10 w-full rounded-xl border border-black/10 bg-white pl-9 pr-9 text-sm font-semibold outline-none focus:border-[#2F6FED]"
+              placeholder="Search by name, mobile, GST no., address or bill no."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
+            {query && (
+              <button type="button" onClick={() => setQuery("")} aria-label="Clear search" className="absolute right-3 top-1/2 -translate-y-1/2 text-black/40 hover:text-black cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
-          <select className={control} value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}>
+          <select className={`${control} h-10 md:w-56 cursor-pointer`} value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}>
             <option value="recent">Sort: Most recent</option>
             <option value="oldest">Sort: Longest since last bill</option>
             <option value="billed">Sort: Highest billed</option>
@@ -1370,166 +1430,183 @@ export default function CustomersCRM({
             type="button"
             onClick={exportAll}
             disabled={list.length === 0}
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-black/10 bg-white px-3 py-2.5 text-[11px] font-black uppercase tracking-wider text-black hover:bg-black/5 disabled:opacity-40 cursor-pointer"
+            className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-black/10 bg-white px-4 text-[11px] font-black uppercase tracking-wider text-black hover:bg-black/5 disabled:opacity-40 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" /> Excel
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select className={control} value={tierFilter} onChange={(e) => setTierFilter(e.target.value as "all" | Tier)} title="Customer type">
-            <option value="all">Type: all customers</option>
-            {tierOrder.map((t) => (
-              <option key={t} value={t}>
-                Type: {TIER_META[t].label} ({tierCounts[t] || 0})
-              </option>
+        {/* Show: quick tabs */}
+        <div>
+          <span className={fieldLabel}>Show</span>
+          <div className="flex gap-1 overflow-x-auto rounded-xl bg-black/[0.03] p-1">
+            {showTabs.map(([key, text]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatus(key)}
+                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-[11px] font-black transition-colors cursor-pointer ${
+                  status === key ? "bg-white text-[#002A9A] shadow-sm" : "text-black/60 hover:text-black"
+                }`}
+              >
+                {text}
+                <span className={`rounded-full px-1.5 text-[10px] ${status === key ? "bg-[#E6EEFD]" : "bg-black/5"}`}>{counts[key]}</span>
+              </button>
             ))}
-          </select>
-          <select className={control} value={custGst} onChange={(e) => setCustGst(e.target.value as CustGst)} title="Customers with GST or non-GST bills">
-            <option value="ALL">Bills: GST and non-GST</option>
-            <option value="GST">Bills: has GST bills</option>
-            <option value="NONGST">Bills: has non-GST bills</option>
-          </select>
-          <select className={control} value={productFilter} onChange={(e) => setProductFilter(e.target.value)} title="Customers who bought this product">
-            <option value="">Product: any</option>
-            {groupRateProducts(products).map(([cat, list]) => (
-              <optgroup key={cat} label={cat}>
-                {list.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    Bought {x.name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-          <div className="relative">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-black/40">Min ₹</span>
+          </div>
+        </div>
+
+        {/* More filters */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <label className="block">
+            <span className={fieldLabel}>Customer type</span>
+            <select className={selectCls} value={tierFilter} onChange={(e) => setTierFilter(e.target.value as "all" | Tier)}>
+              <option value="all">All types ({customers.length})</option>
+              {tierOrder.map((t) => (
+                <option key={t} value={t}>
+                  {TIER_META[t].label} ({tierCounts[t] || 0})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className={fieldLabel}>GST / Non-GST bills</span>
+            <select className={selectCls} value={custGst} onChange={(e) => setCustGst(e.target.value as CustGst)}>
+              <option value="ALL">All bills</option>
+              <option value="GST">Has GST bills</option>
+              <option value="NONGST">Has non-GST bills</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className={fieldLabel}>Bought item</span>
+            <select className={selectCls} value={productFilter} onChange={(e) => setProductFilter(e.target.value)}>
+              <option value="">Any item</option>
+              {groupRateProducts(products).map(([cat, items]) => (
+                <optgroup key={cat} label={cat}>
+                  {items.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className={fieldLabel}>Billed at least (₹)</span>
             <input
               type="number"
               min="0"
-              className={`${control} w-36 pl-12`}
-              placeholder="billed"
+              className={`${control} h-10 w-full`}
+              placeholder="Any amount"
               value={minBilled}
               onWheel={(e) => e.currentTarget.blur()}
               onChange={(e) => setMinBilled(e.target.value)}
             />
-          </div>
-          {filtersOn && (
+          </label>
+        </div>
+
+        {filtersOn && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/5 pt-3">
+            <p className="text-[11px] font-semibold text-black/55">
+              {list.length} of {customers.length} customer{customers.length === 1 ? "" : "s"} match these filters
+            </p>
             <button
               type="button"
               onClick={clearFilters}
-              className="flex items-center gap-1 rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-wider text-rose-700 hover:bg-rose-50 cursor-pointer"
+              className="flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-black uppercase tracking-wider text-rose-700 hover:bg-rose-50 cursor-pointer"
             >
-              <X className="h-3.5 w-3.5" /> Clear filters
+              <X className="h-3.5 w-3.5" /> Clear all filters
             </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {chips.map(([key, text]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setStatus(key)}
-              className={`rounded-full border px-3 py-1.5 text-[11px] font-black transition-colors cursor-pointer ${
-                status === key ? "border-[#002A9A] bg-[#002A9A] text-white" : "border-black/10 bg-white text-black/65 hover:bg-black/5"
-              }`}
-            >
-              {text}
-              <span className={`ml-1.5 rounded-full px-1.5 text-[10px] ${status === key ? "bg-white/20" : "bg-black/5"}`}>{counts[key]}</span>
-            </button>
-          ))}
-        </div>
+          </div>
+        )}
       </div>
 
-      <div className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
+      {/* List */}
+      <div className="overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
         {list.length === 0 ? (
-          <p className="px-5 py-10 text-center text-sm font-semibold text-black/50">
-            {customers.length === 0
-              ? "No customers yet. They appear here after their first bill."
-              : "No customers match these filters."}
-          </p>
+          <div className="px-5 py-12 text-center">
+            <Users className="mx-auto h-8 w-8 text-black/20" />
+            <p className="mt-2 text-sm font-bold text-black/60">
+              {customers.length === 0 ? "No customers yet" : "No customers match these filters"}
+            </p>
+            <p className="mt-1 text-xs font-semibold text-black/45">
+              {customers.length === 0 ? "They appear here after their first bill." : "Try another period or clear the filters."}
+            </p>
+          </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+          <>
+            {/* Laptop / tablet: table */}
+            <table className="hidden w-full text-xs md:table">
               <thead>
-                <tr className="border-b border-black/10 bg-black/[0.02] text-left text-[10px] font-black uppercase tracking-wider text-black/60">
+                <tr className="border-b border-black/10 bg-[#F7F9FE] text-left text-[10px] font-black uppercase tracking-wider text-black/55">
                   <th className="px-5 py-3">Customer</th>
-                  <th className="px-3 py-3">Type</th>
-                  <th className="px-3 py-3 text-right">Bills{period !== "all" ? " (period)" : ""}</th>
+                  <th className="px-3 py-3 text-right">Bills</th>
                   <th className="px-3 py-3 text-right">Kg bought</th>
                   <th className="px-3 py-3 text-right">Billed</th>
-                  <th className="px-3 py-3 text-right">Outstanding</th>
-                  <th className="px-3 py-3 text-right">Advances</th>
-                  <th className="px-5 py-3">Last bill</th>
+                  <th className="px-5 py-3">Pending</th>
+                  <th className="px-3 py-3">Last bill</th>
+                  <th className="w-10 px-3 py-3" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/5">
-                {list.map(({ c, st }) => {
-                  const adv = openAdvances(c);
-                  const rc = rateCount(c.phone);
-                  return (
-                    <tr key={c.phone} onClick={() => openCustomer(c.phone)} className="cursor-pointer hover:bg-[#F7F9FE]" title="Open this customer's dashboard and bills">
-                      <td className="px-5 py-3">
-                        <div className="font-bold text-black">{c.name || "Unnamed customer"}</div>
-                        <div className="text-[10px] font-semibold text-black/50">
-                          +91 {c.phone}
-                          {c.partyGst ? ` · GST ${c.partyGst}` : ""}
-                        </div>
-                        {(rc > 0 || st.gstBills > 0) && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {rc > 0 && <Flag cls="bg-sky-50 text-sky-800">{rc} special rate{rc === 1 ? "" : "s"}</Flag>}
-                            {st.gstBills > 0 && <Flag cls="bg-violet-50 text-violet-800">{st.gstBills} GST bill{st.gstBills === 1 ? "" : "s"}</Flag>}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-3">
-                        <TierBadge tier={tierOf(c)} />
-                      </td>
-                      <td className="px-3 py-3 text-right tabular-nums">{st.bills}</td>
-                      <td className="px-3 py-3 text-right tabular-nums">{st.kg ? r3(st.kg).toLocaleString("en-IN", { maximumFractionDigits: 3 }) : "—"}</td>
-                      <td className="px-3 py-3 text-right font-bold tabular-nums">{inr(st.billed)}</td>
-                      <td className="px-3 py-3 text-right tabular-nums">
-                        {c.outstanding > 0 ? (
-                          <button
-                            type="button"
-                            title="See the unpaid credit bills"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openCustomer(c.phone, "due");
-                            }}
-                            className="rounded-md px-1.5 py-0.5 font-bold text-rose-700 underline decoration-dotted underline-offset-2 hover:bg-rose-50 cursor-pointer"
-                          >
-                            {inr(c.outstanding)}
-                          </button>
-                        ) : (
-                          <span className="text-black/40">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 text-right tabular-nums">
-                        {adv ? (
-                          <button
-                            type="button"
-                            title="See the open advance orders"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openCustomer(c.phone, "openadvance");
-                            }}
-                            className="rounded-md px-1.5 py-0.5 font-bold text-amber-700 underline decoration-dotted underline-offset-2 hover:bg-amber-50 cursor-pointer"
-                          >
-                            {adv} open · {inr(c.advanceHeld)}
-                          </button>
-                        ) : (
-                          <span className="text-black/40">—</span>
-                        )}
-                      </td>
-                      <td className="px-5 py-3 whitespace-nowrap">{fmtDate(c.lastAt)}</td>
-                    </tr>
-                  );
-                })}
+                {list.map(({ c, st }) => (
+                  <tr key={c.phone} onClick={() => openCustomer(c.phone)} className="group cursor-pointer hover:bg-[#F7F9FE]" title="Open this customer's dashboard and bills">
+                    <td className="px-5 py-3.5">{nameBlock(c, st)}</td>
+                    <td className="px-3 py-3.5 text-right text-sm font-bold tabular-nums">{st.bills}</td>
+                    <td className="px-3 py-3.5 text-right tabular-nums text-black/70">{st.kg ? kgText(st.kg) : "—"}</td>
+                    <td className="px-3 py-3.5 text-right text-sm font-black tabular-nums">{inr(st.billed)}</td>
+                    <td className="px-5 py-3.5">{pending(c)}</td>
+                    <td className="px-3 py-3.5 whitespace-nowrap">
+                      <div className="font-bold text-black">{fmtDate(c.lastAt)}</div>
+                      <div className="text-[10px] font-semibold text-black/45">{daysAgo(c.lastAt)}</div>
+                    </td>
+                    <td className="px-3 py-3.5 text-black/30 group-hover:text-[#002A9A]">
+                      <ChevronRight className="h-4 w-4" />
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
-          </div>
+
+            {/* Phone: cards */}
+            <ul className="divide-y divide-black/5 md:hidden">
+              {list.map(({ c, st }) => (
+                <li key={c.phone}>
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openCustomer(c.phone)}
+                    onKeyDown={(e) => e.key === "Enter" && openCustomer(c.phone)}
+                    className="space-y-3 px-4 py-4 active:bg-[#F7F9FE] cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      {nameBlock(c, st)}
+                      <ChevronRight className="mt-3 h-4 w-4 shrink-0 text-black/30" />
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#F7F9FE] p-2.5 text-center">
+                      <div>
+                        <div className="text-[9px] font-black uppercase tracking-wider text-black/45">Bills</div>
+                        <div className="text-sm font-black tabular-nums">{st.bills}</div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] font-black uppercase tracking-wider text-black/45">Kg</div>
+                        <div className="text-sm font-black tabular-nums">{r3(st.kg).toLocaleString("en-IN", { maximumFractionDigits: 3 })}</div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] font-black uppercase tracking-wider text-black/45">Billed</div>
+                        <div className="text-sm font-black tabular-nums">{inr(st.billed)}</div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {pending(c)}
+                      <span className="text-[10px] font-semibold text-black/45">Last bill {fmtDate(c.lastAt)} · {daysAgo(c.lastAt)}</span>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </div>
     </div>
