@@ -22,7 +22,7 @@ export const DEFAULT_EXPENSE_CATEGORIES = [
   'Miscellaneous',
 ];
 
-const HIDDEN_KEY = 'hm_expense_categories_hidden_v1';
+const HIDDEN_KEY = 'akshaya_expense_categories_hidden_v1';
 
 const norm = (s: string) => s.trim().replace(/\s+/g, ' ');
 const same = (a: string, b: string) => norm(a).toLowerCase() === norm(b).toLowerCase();

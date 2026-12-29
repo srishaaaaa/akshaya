@@ -51,10 +51,10 @@ export const DEFAULT_BARCODE_SETTINGS: BarcodeSettings = {
 }
 
 const SETTINGS_KEY = 'akshaya_barcode_settings'
-const LEGACY_SETTINGS_KEY = 'mrblack_barcode_settings' // previous shop's key, read once
+const LEGACY_SETTINGS_KEY = 'ul_legacy1_barcode_settings'
 const OLD_LEGACY_SETTINGS_KEY = 'ul_legacy2_barcode_settings'
 const CUSTOM_SIZES_KEY = 'akshaya_custom_label_sizes'
-const LEGACY_CUSTOM_SIZES_KEY = 'mrblack_custom_label_sizes' // previous shop's key, read once
+const LEGACY_CUSTOM_SIZES_KEY = 'ul_legacy1_custom_label_sizes'
 const OLD_LEGACY_CUSTOM_SIZES_KEY = 'ul_legacy2_custom_label_sizes'
 
 export function getStoredBarcodeSettings(): BarcodeSettings {
@@ -141,10 +141,10 @@ export function getAllLabelSizes(): LabelSizeConfig[] {
   return [...DEFAULT_LABEL_SIZES, ...getStoredCustomSizes()]
 }
 
-/** Prefix for auto-generated item codes (Akshaya Products). */
-export const BARCODE_PREFIX = 'AP'
+/** Prefix for auto-generated item codes. */
+export const BARCODE_PREFIX = 'BB'
 
-/** A fresh random item code, e.g. AP4821937. */
+/** A fresh random item code, e.g. BB4821937. */
 export const generateItemCode = () => `${BARCODE_PREFIX}${Math.floor(1000000 + Math.random() * 9000000)}`
 
 export interface BarcodeQueueItem {
@@ -162,6 +162,10 @@ export interface BarcodeQueueItem {
   line2: string
   line3: string
   line4: string
+  /** Selling Type that filled in the price lines ('' = typed by hand), and the person's own text for them. */
+  sellingType?: '' | 'RETAIL' | 'WHOLESALE' | 'BOTH'
+  ownLine3?: string
+  ownLine4?: string
   selected: boolean
 }
 

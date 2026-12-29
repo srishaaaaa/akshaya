@@ -1,5 +1,6 @@
 "use client";
 
+import { saleCustomerName } from "@/lib/customerName";
 import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -168,26 +169,11 @@ export default function AdminOrdersPage() {
   const handleDeleteOrder = async (orderId: string, invoiceNo?: string) => {
     if (!window.confirm("Delete this invoice permanently? This cannot be undone.")) return;
     try {
-      // 1. Delete child rows first (order_items)
-      await supabase.from("order_items").delete().eq("order_id", orderId);
-
-      // 2. Delete genuine order row targeting exact primary key
-      const { data, error } = await supabase
-        .from("orders")
-        .delete()
-        .eq("id", orderId)
-        .select("id");
-
-      if (error || !data || data.length === 0) {
-        const errorMsg = error?.message ?? "Delete blocked (0 rows affected, check RLS)";
-        console.error("Order deletion failed:", errorMsg);
-        alert(`Failed to delete invoice: ${errorMsg}`);
+      // Same server-checked delete as the POS: admin only, and the bill's stock is put back.
+      const res = await removeOrder(invoiceNo || orderId);
+      if (res?.error) {
+        alert(`Failed to delete invoice: ${res.error}`);
         return;
-      }
-
-      // Also clean up advance_orders record if linked
-      if (invoiceNo) {
-        await supabase.from("advance_orders").delete().eq("deposit_id", invoiceNo);
       }
 
       // 3. Update local state ONLY after confirmed success, then refresh router
@@ -213,11 +199,7 @@ export default function AdminOrdersPage() {
       const q = searchQuery.toLowerCase().trim();
       const idMatch = (o.id || "").toLowerCase().includes(q);
       const invoiceMatch = (o.invoice_no || "").toLowerCase().includes(q);
-      const nameMatch = (
-        o.customers?.name ||
-        o.customer_name ||
-        ""
-      )
+      const nameMatch = saleCustomerName(o.customers?.name || o.customer_name)
         .toLowerCase()
         .includes(q);
       const phoneMatch = (
@@ -291,7 +273,7 @@ export default function AdminOrdersPage() {
   const avgBillValue = totalOrdersCount > 0 ? totalRevenue / totalOrdersCount : 0;
 
   return (
-    <div className="min-h-screen bg-white text-[#111111] font-sans p-4 sm:p-8">
+    <div className="min-h-dvh bg-white text-[#111111] font-sans p-4 sm:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Header Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-[#2F6FED]/20 shadow-xs">
@@ -338,7 +320,7 @@ export default function AdminOrdersPage() {
             </Link>
             <Link
               href="/admin/analytics"
-              className="px-3.5 py-2 bg-[#1D4ED8] hover:bg-[#2F6FED] text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
+              className="px-3.5 py-2 bg-[#002A9A] hover:bg-[#2F6FED] text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
             >
               Analytics
             </Link>
@@ -364,7 +346,7 @@ export default function AdminOrdersPage() {
                   <p className="text-xl font-black text-shop mt-1 font-mono">
                     ₹{formatINR(totalRevenue)}
                   </p>
-                  <p className="text-[10px] text-gray-400 mt-0.5">
+                  <p className="text-[10px] text-gray-500 mt-0.5">
                     Across {totalOrdersCount} completed bills
                   </p>
                 </div>
@@ -381,7 +363,7 @@ export default function AdminOrdersPage() {
                   <p className="text-xl font-black text-gray-900 mt-1">
                     {totalOrdersCount}
                   </p>
-                  <p className="text-[10px] text-gray-400 mt-0.5">
+                  <p className="text-[10px] text-gray-500 mt-0.5">
                     Standard sales + settled deposits
                   </p>
                 </div>
@@ -398,7 +380,7 @@ export default function AdminOrdersPage() {
                   <p className="text-xl font-black text-gray-900 mt-1 font-mono">
                     ₹{formatINR(totalTaxable)}
                   </p>
-                  <p className="text-[10px] text-gray-400 mt-0.5">
+                  <p className="text-[10px] text-gray-500 mt-0.5">
                     Excludes GST &amp; delivery
                   </p>
                 </div>
@@ -415,7 +397,7 @@ export default function AdminOrdersPage() {
                   <p className="text-xl font-black text-gray-900 mt-1 font-mono">
                     ₹{formatINR(avgBillValue)}
                   </p>
-                  <p className="text-[10px] text-gray-400 mt-0.5">
+                  <p className="text-[10px] text-gray-500 mt-0.5">
                     Per finalized customer sale
                   </p>
                 </div>
@@ -430,7 +412,7 @@ export default function AdminOrdersPage() {
         {/* Filters and Search Bar */}
         <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[200px] w-full md:w-80">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 shrink-0 pointer-events-none" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 shrink-0 pointer-events-none" />
             <input
               type="text"
               placeholder="Search by invoice ID, customer name, or phone..."
@@ -504,7 +486,7 @@ export default function AdminOrdersPage() {
                         <p className="text-xs text-gray-500 max-w-sm">{fetchError}</p>
                         <button
                           onClick={() => fetchOrders()}
-                          className="px-4 py-2 bg-[#1D4ED8] text-white text-xs font-bold rounded-xl hover:bg-[#2F6FED] transition-colors cursor-pointer"
+                          className="px-4 py-2 bg-[#002A9A] text-white text-xs font-bold rounded-xl hover:bg-[#2F6FED] transition-colors cursor-pointer"
                         >
                           Retry
                         </button>
@@ -520,7 +502,7 @@ export default function AdminOrdersPage() {
                   </tr>
                 ) : (
                   filteredOrders.slice(0, visibleCount).map((o) => {
-                    const custName = o.customers?.name || o.customer_name || "Counter Customer";
+                    const custName = saleCustomerName(o.customers?.name || o.customer_name);
                     const custPhone = o.customers?.phone || o.customer_phone || "";
                     const totals = getOrderTotals(o);
                     const subtotal = totals.subtotal;
@@ -543,7 +525,7 @@ export default function AdminOrdersPage() {
                         })
                       : "";
 
-                    const displayInvoiceNo = (o.invoice_no || o.id || "").replace(/^DEP-/i, "INV-");
+                    const displayInvoiceNo = o.invoice_no || o.id || "";
 
                     return (
                       <tr key={o.id} className="hover:bg-gray-50/60 transition-colors">
@@ -557,11 +539,11 @@ export default function AdminOrdersPage() {
                         </td>
                         <td className="px-4 py-3 text-gray-600">
                           <div>{dateStr}</div>
-                          {timeStr && <div className="text-[10px] text-gray-400">{timeStr}</div>}
+                          {timeStr && <div className="text-[10px] text-gray-500">{timeStr}</div>}
                         </td>
                         <td className="px-4 py-3">
                           <div className="font-semibold text-gray-900">{custName}</div>
-                          {custPhone && <div className="text-[11px] font-mono text-gray-400">{custPhone}</div>}
+                          {custPhone && <div className="text-[11px] font-mono text-gray-500">{custPhone}</div>}
                         </td>
                         <td className="px-4 py-3">
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-gray-100 text-gray-800">
@@ -587,7 +569,7 @@ export default function AdminOrdersPage() {
                             <Link
                               href={`/invoice/${o.id}`}
                               title="View Tax Invoice"
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#E6EEFD] hover:bg-[#F1E2B0] text-shop text-xs font-bold rounded-lg transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#E6EEFD] hover:bg-[#D6E6FA] text-shop text-xs font-bold rounded-lg transition-colors"
                             >
                               <FileText className="w-3.5 h-3.5" /> Invoice
                             </Link>
@@ -614,7 +596,7 @@ export default function AdminOrdersPage() {
                 <div className="flex gap-2">
                   <button
                     onClick={() => setVisibleCount((v) => v + PAGE)}
-                    className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-[11px] font-black uppercase tracking-wider cursor-pointer"
+                    className="px-4 py-2 rounded-lg bg-[#002A9A] hover:bg-[#001F73] text-white text-[11px] font-black uppercase tracking-wider cursor-pointer"
                   >
                     Show {PAGE} more
                   </button>

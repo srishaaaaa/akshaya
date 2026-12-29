@@ -21,6 +21,14 @@ export interface SettlementInfo {
   at?: string;
 }
 
+export interface CreditPayment {
+  at: string;
+  mode: SettleMode;
+  cash: number;
+  gpay: number;
+  amount: number;
+}
+
 export interface OrderMeta {
   gstPercentage: number;
   manualDiscount: number | null;
@@ -35,6 +43,14 @@ export interface OrderMeta {
   settle: SettlementInfo | null;
   /** How a UPI payment arrived (Counter QR, WhatsApp payment link, ...) */
   upiVia: string;
+  /** Every payment received against a credit bill, oldest first (bills paid from 2026-12-23). */
+  creditPayments: CreditPayment[];
+  /** RETAIL / WHOLESALE ('' on bills made before 2026-12-20: those count as Retail). */
+  saleType: string;
+  /** Customer GSTIN typed on the bill ('' when none). */
+  gstin: string;
+  /** Login role that made the bill / advance: 'admin' | 'staff' | 'sales' ('' when not saved, bills before 2026-12-24). */
+  createdBy: string;
 }
 
 function parseDetails(raw: any): Record<string, any> {
@@ -71,6 +87,16 @@ export function readOrderMeta(row: any): OrderMeta {
     advanceGpay: num(d.advance_gpay) ?? 0,
     taxMode: String(d.tax_mode || '').toLowerCase(),
     upiVia: String(d.upi_via || ''),
+    creditPayments: (Array.isArray(d.credit_payments) ? d.credit_payments : []).map((p: any) => ({
+      at: String(p?.at || ''),
+      mode: String(p?.mode || 'CASH').toUpperCase() as SettleMode,
+      cash: num(p?.cash) ?? 0,
+      gpay: num(p?.gpay) ?? 0,
+      amount: num(p?.amount) ?? 0,
+    })),
+    saleType: String(row?.sale_type || d.sale_type || '').toUpperCase(),
+    gstin: String(row?.customer_gstin || d.customer_gstin || ''),
+    createdBy: String(d.created_by || ''),
     settle: s
       ? {
           mode: (String(s.mode || 'CASH').toUpperCase() as SettleMode),
@@ -97,6 +123,10 @@ export function buildSplitDetails(input: {
   taxMode?: string;
   settle?: SettlementInfo;
   upiVia?: string;
+  saleType?: string | null;
+  gstin?: string | null;
+  /** Set once, when the record is made; an existing value is never replaced. */
+  createdBy?: string | null;
 }): Record<string, any> {
   const base = { ...parseDetails(input.existing) };
   if (input.cash !== undefined) base.cash = Number(input.cash) || 0;
@@ -111,6 +141,9 @@ export function buildSplitDetails(input: {
   if (input.taxMode) base.tax_mode = String(input.taxMode).toLowerCase();
   if (input.settle) base.settle = input.settle;
   if (input.upiVia) base.upi_via = String(input.upiVia);
+  if (input.saleType) base.sale_type = String(input.saleType).toUpperCase();
+  if (input.gstin) base.customer_gstin = String(input.gstin).toUpperCase();
+  if (input.createdBy && !base.created_by) base.created_by = String(input.createdBy).toLowerCase();
   return base;
 }
 
@@ -131,7 +164,11 @@ export function metaToOrderFields(row: any) {
     advance_mode: m.advanceMode,
     advance_cash: m.advanceCash,
     advance_gpay: m.advanceGpay,
+    credit_payments: m.creditPayments,
     upi_via: m.upiVia || null,
+    sale_type: m.saleType === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
+    customer_gstin: m.gstin || null,
+    created_by: m.createdBy || null,
   };
   if (m.taxMode) {
     out.tax_mode = m.taxMode;

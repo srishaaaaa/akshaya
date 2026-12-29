@@ -6,8 +6,8 @@
 // Rules
 //  - A completed bill's amount is divided between payment modes. A split bill puts
 //    its cash part in Cash and its GPay part in GPay.
-//  - A credit bill only counts as money received once it is PAID; then the amount
-//    goes to Cash / GPay according to how the balance was settled.
+//  - A credit bill counts as money received for what has been paid on it (part payments
+//    included), in Cash / GPay according to how each payment was made.
 //  - An advance order's deposit counts as money received (by the deposit's mode /
 //    split) while the order is pending; the unpaid balance is shown as pending.
 //    When the advance is completed, its final invoice carries the full total.
@@ -59,8 +59,9 @@ export function isCompletedRow(o: any): boolean {
  * advance. Drop the completed advance row so the sale is not counted twice.
  */
 export function dedupeAdvance<T = any>(list: T[], all: any[] = list as any[]): T[] {
-  // A completed advance keeps the same number but changes prefix (DEP-123 -> INV-123),
-  // so compare on the number without its DEP-/INV- prefix.
+  // Only older advances (DEP reference) have a second row. From 2026-12-23 an advance is one row
+  // that keeps its INV number, so nothing references it. Some very old ones only changed prefix
+  // (DEP-123 -> INV-123): compare on the number without its DEP-/INV- prefix.
   const stem = (k: string) => k.replace(/^(DEP|INV)-/i, '').toUpperCase();
   const referenced = new Set<string>();
   for (const o of all) {
@@ -183,8 +184,12 @@ export function summarizeCashflow(orders: any[]): CashflowSummary {
     }
 
     if (isCreditRow(o) && !completed) {
-      // unpaid credit: nothing received yet
-      const paid = n(o?.amount_paid);
+      // unpaid credit: only the part payments received so far count as money in
+      const paid = Math.min(total, n(o?.amount_paid));
+      if (paid > 0) {
+        add(allocatePayment(o, paid));
+        t.credit.collected += paid;
+      }
       const bal = r2(Math.max(0, total - paid));
       if (bal > 0) {
         t.credit.outstanding += bal;

@@ -6,11 +6,19 @@ import { BrowserMultiFormatReader, type IScannerControls } from '@zxing/browser'
 import { lookupBarcode, type ScannedProduct } from '@/app/pos/barcodeActions'
 import { BRAND_EN } from '@/lib/brand'
 import { normalizeBarcode } from '@/lib/barcode'
+import { saleTypeLabel, type SaleType } from '@/lib/gst'
+import { scanSaleTypes } from '@/lib/salePrices'
+
+/** The same code (or a second click) inside this time is one action, not two. */
+const REPEAT_MS = 500
+
+const rupees = (n: number | null) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
 export type ScannedItemPayload = ScannedProduct
 
 export interface BarcodeScannerInputProps {
-  onItemScanned: (item: ScannedItemPayload) => void
+  /** priceType: the price list to use (the only one set, or the one the cashier picked). */
+  onItemScanned: (item: ScannedItemPayload, priceType: SaleType) => void
   disabled?: boolean
   /** A code scanned while another tab was open; processed once, then onExternalCodeHandled is called. */
   externalCode?: string | null
@@ -114,37 +122,98 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
     }
   }
 
-  // Handle scanned barcode lookup
-  const processBarcode = useCallback(async (barcodeVal: string) => {
+  // Codes wait here in the order they were scanned; one is finished (added, refused or cancelled) before the next starts.
+  const queueRef = useRef<string[]>([])
+  const busyRef = useRef(false)
+  const lastEventRef = useRef({ code: '', at: 0 })
+  const lastChoiceRef = useRef(0)
+  const [waiting, setWaiting] = useState(0)
+  /** A scanned pack with both prices, waiting for Retail or Wholesale. */
+  const [pending, setPending] = useState<ScannedItemPayload | null>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
+
+  // Always the latest handler, so a slow lookup never adds to an old copy of the bill.
+  const onItemScannedRef = useRef(onItemScanned)
+  useEffect(() => {
+    onItemScannedRef.current = onItemScanned
+  }, [onItemScanned])
+
+  const addToBill = useCallback((payload: ScannedItemPayload, type: SaleType) => {
+    playBeep(true)
+    setLastScannedName(payload.product_name)
+    onItemScannedRef.current(payload, type)
+    setTimeout(() => setLastScannedName(''), 3500)
+  }, [])
+
+  const runQueue = useCallback(async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setLoading(true)
+    while (queueRef.current.length > 0) {
+      const clean = queueRef.current.shift() as string
+      setWaiting(queueRef.current.length)
+      setErrorMsg('')
+      try {
+        const payload = await lookupBarcode(clean)
+        if (!payload) {
+          playBeep(false)
+          setErrorMsg(`Barcode "${clean}" not recognized in ${BRAND_EN} catalog`)
+          continue
+        }
+        setManualCode('')
+        const types = scanSaleTypes(payload)
+        if (types.length === 0) {
+          playBeep(false)
+          setErrorMsg(`No selling price is set for ${payload.product_name}`)
+          continue
+        }
+        // Single panel: one selling price, never a Retail / Wholesale question.
+        addToBill(payload, types.includes('RETAIL') ? 'RETAIL' : types[0])
+      } catch (err) {
+        console.error('Barcode lookup failed:', err)
+        playBeep(false)
+        setErrorMsg((err as Error).message || 'Failed to scan barcode')
+      }
+    }
+    busyRef.current = false
+    setLoading(false)
+  }, [addToBill])
+
+  const processBarcode = useCallback((barcodeVal: string) => {
     const clean = normalizeBarcode(barcodeVal)
     if (!clean) return
+    // A scanner that fires the same read twice sends it again at once; a person scanning a second pack takes longer.
+    const now = Date.now()
+    const repeat = lastEventRef.current.code === clean && now - lastEventRef.current.at < REPEAT_MS
+    lastEventRef.current = { code: clean, at: now }
+    if (repeat) return
+    queueRef.current.push(clean)
+    setWaiting(queueRef.current.length)
+    void runQueue()
+  }, [runQueue])
 
-    setLoading(true)
-    setErrorMsg('')
+  /** Retail / Wholesale picked, or null when the question is closed without adding. */
+  const answerPending = useCallback((type: SaleType | null) => {
+    // The second click of a double-click must not answer for the next scanned product.
+    if (!pending || Date.now() - lastChoiceRef.current < REPEAT_MS) return
+    lastChoiceRef.current = Date.now()
+    setPending(null)
+    if (type) addToBill(pending, type)
+    busyRef.current = false
+    void runQueue()
+  }, [pending, addToBill, runQueue])
 
-    try {
-      const payload = await lookupBarcode(clean)
-
-      if (!payload) {
-        playBeep(false)
-        setErrorMsg(`Barcode "${clean}" not recognized in ${BRAND_EN} catalog`)
-        return
-      }
-
-      playBeep(true)
-      setLastScannedName(payload.product_name)
-      onItemScanned(payload)
-      setManualCode('')
-
-      setTimeout(() => setLastScannedName(''), 3500)
-    } catch (err) {
-      console.error('Barcode lookup failed:', err)
-      playBeep(false)
-      setErrorMsg((err as Error).message || 'Failed to scan barcode')
-    } finally {
-      setLoading(false)
+  useEffect(() => {
+    if (!pending) return
+    // Focus the box, not a button: a scanner's Enter must never pick a price by itself.
+    popupRef.current?.focus({ preventScroll: true })
+    popupRef.current?.scrollIntoView({ block: 'nearest' })
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') answerPending(null)
     }
-  }, [onItemScanned])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pending, answerPending])
 
   // Non-Blocking HID Keystroke Interceptor
   useEffect(() => {
@@ -172,7 +241,7 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
           }
 
           bufferRef.current = { code: '', lastTime: 0, targetInput: null }
-          void processBarcode(buffered)
+          processBarcode(buffered)
           return
         }
 
@@ -209,7 +278,7 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
   // Code handed over from another tab via the "Go to Billing" dialog
   useEffect(() => {
     if (!externalCode) return
-    void processBarcode(externalCode)
+    processBarcode(externalCode)
     onExternalCodeHandled?.()
   }, [externalCode, processBarcode, onExternalCodeHandled])
 
@@ -271,7 +340,7 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
           if (text) {
             stopCamera()
             setIsCameraOpen(false)
-            void processBarcode(text)
+            processBarcode(text)
           }
         }
       }
@@ -313,17 +382,17 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
   }, [isCameraOpen, handleCloseCamera])
 
   return (
-    <div className="w-full space-y-1.5">
+    <div className="relative w-full space-y-1.5">
       <div className="flex items-center gap-2">
         {/* Scanner Search Box */}
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            if (manualCode.trim()) void processBarcode(manualCode.trim())
+            if (manualCode.trim()) processBarcode(manualCode.trim())
           }}
-          className="group flex flex-1 items-center gap-2 rounded-xl border border-black/15 bg-white p-1 shadow-xs transition-all focus-within:border-[#1D4ED8] focus-within:ring-2 focus-within:ring-[#2F6FED]/20"
+          className="group flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-black/15 bg-white p-1 shadow-xs transition-all focus-within:border-[#002A9A] focus-within:ring-2 focus-within:ring-[#2F6FED]/20"
         >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#1D4ED8] text-white">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#002A9A] text-white">
             <ScanLine size={14} />
           </span>
 
@@ -336,14 +405,14 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
             value={manualCode}
             onChange={(e) => setManualCode(e.target.value)}
             disabled={disabled || loading}
-            className="min-w-0 flex-1 bg-transparent px-1 py-1 text-xs font-semibold text-black placeholder:font-medium placeholder:text-gray-400 outline-none"
+            className="min-w-0 flex-1 bg-transparent px-1 py-1 text-xs font-semibold text-black placeholder:font-medium placeholder:text-gray-500 outline-none"
           />
 
           {manualCode && (
             <button
               type="submit"
               disabled={loading}
-              className="h-7 shrink-0 rounded-lg bg-[#1D4ED8] px-3 text-[10px] font-black uppercase tracking-wider text-white transition-colors hover:bg-[#1E3A8A] cursor-pointer"
+              className="h-7 shrink-0 rounded-lg bg-[#002A9A] px-3 text-[10px] font-black uppercase tracking-wider text-white transition-colors hover:bg-[#001F73] cursor-pointer"
             >
               {loading ? '...' : 'Add'}
             </button>
@@ -352,13 +421,57 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
             type="button"
             onClick={() => setIsCameraOpen(true)}
             title="Scan with camera"
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-black/10 bg-white px-2.5 text-[10px] font-black uppercase tracking-wider text-black transition-colors hover:border-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white cursor-pointer"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-black/10 bg-white px-2.5 text-[10px] font-black uppercase tracking-wider text-black transition-colors hover:border-[#002A9A] hover:bg-[#002A9A] hover:text-white cursor-pointer"
           >
             <Camera size={13} />
             <span className="hidden sm:inline">Camera</span>
           </button>
         </form>
       </div>
+
+      {/* Both prices are set: ask which one before anything goes on the bill */}
+      {pending && (
+        <div
+          ref={popupRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-label="Select selling type"
+          className="absolute left-0 top-full z-40 w-full max-w-sm scroll-my-4 rounded-2xl border border-[#2F6FED] bg-white p-4 text-black shadow-2xl outline-none"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <p className="pt-1 text-sm font-black">Select Selling Type</p>
+            <button
+              type="button"
+              onClick={() => answerPending(null)}
+              aria-label="Close without adding"
+              title="Close without adding"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-black/10 hover:bg-black/5 cursor-pointer"
+            >
+              <X size={15} />
+            </button>
+          </div>
+          <p className="mt-1 break-words text-xs font-semibold">Product: <b className="font-black">{pending.base_name}</b></p>
+          {pending.variant_name && (
+            <p className="mt-0.5 break-words text-xs font-semibold">Variant: <b className="font-black">{pending.variant_name}</b></p>
+          )}
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {(['RETAIL', 'WHOLESALE'] as SaleType[]).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => answerPending(t)}
+                className={`min-h-12 rounded-xl px-3 py-2 text-white transition-colors cursor-pointer ${t === 'WHOLESALE' ? 'bg-[#1E3A8A] hover:bg-[#371F80]' : 'bg-[#002A9A] hover:bg-[#001F73]'}`}
+              >
+                <span className="block text-xs font-black">{saleTypeLabel(t)}</span>
+                <span className="block text-xs font-bold tabular-nums">{rupees(t === 'WHOLESALE' ? pending.wholesale_price : pending.retail_price)}</span>
+              </button>
+            ))}
+          </div>
+          {waiting > 0 && (
+            <p className="mt-2 text-[11px] font-semibold text-black/65">{waiting} more scan{waiting === 1 ? '' : 's'} waiting</p>
+          )}
+        </div>
+      )}
 
       {/* Success Notification Pill */}
       {lastScannedName && (
@@ -385,14 +498,14 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
         >
           <div className="bg-white rounded-2xl max-w-md w-full border border-black/10 shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-200 text-black">
-            <div className="px-5 py-4 border-b border-[#2F6FED]/30 flex items-center justify-between bg-gradient-to-br from-[#EEF4FF] via-white to-[#DCE7FD]">
+            <div className="px-5 py-4 border-b border-[#2F6FED]/30 flex items-center justify-between bg-gradient-to-br from-[#E6EEFD] via-white to-[#DCE7FD]">
               <div className="flex items-center gap-2">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#DCE7FD] via-[#2F6FED] to-[#1D4ED8] text-black"><Camera size={17} /></span>
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#D4E1FB] via-[#2F6FED] to-[#002A9A] text-black"><Camera size={17} /></span>
                 <span className="text-base font-black tracking-tight text-black">Camera Barcode Scanner</span>
               </div>
               <button
                 onClick={handleCloseCamera}
-                className="w-8 h-8 rounded-xl border border-black/10 bg-white flex items-center justify-center text-black hover:bg-[#1D4ED8] hover:text-white cursor-pointer"
+                className="w-8 h-8 rounded-xl border border-black/10 bg-white flex items-center justify-center text-black hover:bg-[#002A9A] hover:text-white cursor-pointer"
               >
                 <X size={16} />
               </button>
@@ -409,7 +522,7 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
               {/* Camera Switcher if multiple devices */}
               {videoDevices.length > 1 && (
                 <div className="mt-3 flex items-center gap-2 w-full max-w-[320px]">
-                  <SwitchCamera size={15} className="text-[#1D4ED8] shrink-0" />
+                  <SwitchCamera size={15} className="text-[#002A9A] shrink-0" />
                   <select
                     value={selectedDeviceId}
                     onChange={(e) => setSelectedDeviceId(e.target.value)}
@@ -424,7 +537,7 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
                 </div>
               )}
 
-              <p className="text-xs text-black/55 mt-3 text-center font-semibold">
+              <p className="text-xs text-black/65 mt-3 text-center font-semibold">
                 Align the red line with the barcode sticker on the product
               </p>
             </div>

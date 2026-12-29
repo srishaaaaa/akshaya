@@ -141,7 +141,7 @@ export function InvoiceActions({
           <button
             onClick={handlePrint}
             type="button"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-white px-4 py-1.5 rounded-sm bg-[#1D4ED8] hover:bg-[#1E3A8A] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-white px-4 py-1.5 rounded-sm bg-[#002A9A] hover:bg-[#001F73] transition-colors cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print</span>

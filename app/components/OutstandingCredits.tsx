@@ -1,6 +1,12 @@
 "use client";
 
+import { realCustomerName, saleCustomerName } from "@/lib/customerName";
+import UserRoleFilter from "@/app/components/UserRoleFilter";
+import CreatedByBadge from "@/app/components/CreatedByBadge";
+import { matchesRoleFilter, type RoleFilter } from "@/lib/userRole";
+import ExportButton, { SubtitleWithExport } from "@/app/components/ExportButton";
 import DateParts from "@/app/components/DateParts";
+import { localIso, todayIST } from "@/lib/istDate";
 import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -20,16 +26,15 @@ import {
   ArrowUpDown,
 } from "lucide-react";
 import { OrderWithRelations } from "@/lib/types";
-import { markCreditOrderPaid, updateCreditDueDate } from "@/app/pos/actions";
+import { recordCreditPayment, updateCreditDueDate } from "@/app/pos/actions";
 
 import { ORDER_STATUS, STATUS } from "@/lib/orderStatus";
-import { normalizeOrder, waLink, formatDDMMYYYY } from "@/lib/normalizeOrder";
+import { normalizeOrder, waLink } from "@/lib/normalizeOrder";
+import { metaToOrderFields } from "@/lib/orderMeta";
 import { formatINR } from "@/lib/money";
 import { BRAND_EN } from "@/lib/brand";
-import { supabase } from "@/lib/supabaseClient";
-import { isUuid } from "@/lib/ids";
 import { toast } from "@/lib/toast";
-import { completeOrder, type SettlementPayment } from "@/lib/completeOrder";
+import { type SettlementPayment } from "@/lib/completeOrder";
 import SettlePaymentModal from "@/app/components/SettlePaymentModal";
 import SettledBillPopup from "@/app/components/SettledBillPopup";
 import { calculateOrderTotals } from "@/lib/orderTotals";
@@ -40,6 +45,8 @@ export interface OutstandingCreditsProps {
   onPrintInvoice?: (invoiceId: string) => void;
   onDeleteOrder?: (orderId: string) => void;
   onOrdersUpdated?: () => void;
+  /** View only (Sales login): no collecting payments and no due date changes. The server refuses both too. */
+  readOnly?: boolean;
 }
 
 type DatePreset = "today" | "week" | "month" | "year" | "all" | "custom";
@@ -71,7 +78,7 @@ function formatCurrency(num: number | undefined | null): string {
 
 function getPresetRange(preset: "today" | "week" | "month" | "year"): { from: string; to: string } {
   const now = new Date();
-  const toStr = now.toISOString().split("T")[0];
+  const toStr = todayIST(now);
 
   if (preset === "today") {
     return { from: toStr, to: toStr };
@@ -81,15 +88,15 @@ function getPresetRange(preset: "today" | "week" | "month" | "year"): { from: st
     const day = d.getDay();
     const diff = d.getDate() - day + (day === 0 ? -6 : 1);
     const monday = new Date(d.setDate(diff));
-    return { from: monday.toISOString().split("T")[0], to: toStr };
+    return { from: localIso(monday), to: toStr };
   }
   if (preset === "month") {
     const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { from: firstDay.toISOString().split("T")[0], to: toStr };
+    return { from: localIso(firstDay), to: toStr };
   }
   if (preset === "year") {
     const firstDay = new Date(now.getFullYear(), 0, 1);
-    return { from: firstDay.toISOString().split("T")[0], to: toStr };
+    return { from: localIso(firstDay), to: toStr };
   }
   return { from: "", to: "" };
 }
@@ -100,12 +107,14 @@ export default function OutstandingCredits({
   onPrintInvoice,
   onDeleteOrder,
   onOrdersUpdated,
+  readOnly = false,
 }: OutstandingCreditsProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<"outstanding" | "history">("outstanding");
   const [search, setSearch] = useState("");
   const [searchName, setSearchName] = useState("");
   const [searchPhone, setSearchPhone] = useState("");
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>("ALL");
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -171,14 +180,15 @@ export default function OutstandingCredits({
   };
 
   const matchesSearch = (o: OrderWithRelations, query: string) => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim().replace(/^#/, "").toLowerCase();
     const n = searchName.trim().toLowerCase();
     const p = searchPhone.replace(/\D/g, "");
     const r = o as OrderWithRelations & Record<string, unknown>;
     const inv = [r.invoice_number, r.invoice_no, r.invoiceNo, r.order_id, r.id].filter(Boolean).join(" ").toLowerCase();
     if (q && !inv.includes(q)) return false;
-    if (n && !(o.customer_name || "").toLowerCase().includes(n)) return false;
+    if (n && !saleCustomerName(o.customer_name).toLowerCase().includes(n)) return false;
     if (p && !(o.customer_phone || "").replace(/\D/g, "").includes(p)) return false;
+    if (!matchesRoleFilter(r.created_by, roleFilter)) return false;
     return true;
   };
 
@@ -202,16 +212,61 @@ export default function OutstandingCredits({
         ...o,
         daysOverdue: toDaysOverdue(o.credit_due_date),
       }));
-  }, [allOutstanding, search, searchName, searchPhone, fromDate, toDate, datePreset]);
+  }, [allOutstanding, search, searchName, searchPhone, roleFilter, fromDate, toDate, datePreset]);
 
   const filteredHistory = useMemo(() => {
     return allHistory.filter((o) => matchesSearch(o, search)).filter(matchesDate);
-  }, [allHistory, search, searchName, searchPhone, fromDate, toDate, datePreset]);
+  }, [allHistory, search, searchName, searchPhone, roleFilter, fromDate, toDate, datePreset]);
+
+  // Export CSV: every row of the active tab (Outstanding or Settled History) that passes the
+  // current search / period / date filters — the same rows the table shows, not just one page.
+  const exportCSV = () => {
+    const isOutstanding = activeTab === "outstanding";
+    const list = isOutstanding ? filteredOutstanding : filteredHistory;
+    if (list.length === 0) {
+      toast.error(isOutstanding ? "No outstanding credit bills to export for the current filters." : "No settled credit bills to export for the current filters.");
+      return;
+    }
+    const ymd = (v: string | null | undefined) => {
+      if (!v) return "";
+      const d = new Date(v);
+      return isNaN(d.getTime()) ? String(v) : d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    };
+    const headers = isOutstanding
+      ? ["Invoice No", "Bill Date", "Customer Name", "Mobile", "Total Bill Amount", "Paid Amount", "Outstanding Amount", "Due Date", "Days Overdue"]
+      : ["Invoice No", "Bill Date", "Customer Name", "Mobile", "Total Bill Amount", "Paid Amount", "Outstanding Amount", "Due Date", "Settled On"];
+    const rows = list.map((o) => {
+      const t = calculateOrderTotals(o);
+      return [
+        o.invoice_number || o.invoice_no || o.invoiceNo || o.order_id || `#INV-${String(o.id).slice(0, 8).toUpperCase()}`,
+        ymd(o.bill_date || o.created_at),
+        saleCustomerName(o.customer_name),
+        o.customer_phone || "",
+        t.total.toFixed(2),
+        t.paid.toFixed(2),
+        t.balance.toFixed(2),
+        o.credit_due_date || "",
+        isOutstanding ? (o.daysOverdue > 0 ? String(o.daysOverdue) : "0") : ymd(o.credit_paid_at || o.bill_date),
+      ];
+    });
+    const csv = [headers, ...rows]
+      .map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+      .join("\r\n");
+    // BOM so Excel opens the file as UTF-8.
+    const url = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${isOutstanding ? "Outstanding_Credits" : "Settled_Credits"}_${new Date().toISOString().split("T")[0]}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   // Metric KPI Cards Calculation (respects active date/period filters)
   const totalReceived = useMemo(() => {
-    return filteredHistory.reduce((sum, o) => sum + calculateOrderTotals(o).paid, 0);
-  }, [filteredHistory]);
+    return [...filteredHistory, ...filteredOutstanding].reduce((sum, o) => sum + calculateOrderTotals(o).paid, 0);
+  }, [filteredHistory, filteredOutstanding]);
 
   const totalOutstanding = useMemo(() => {
     return filteredOutstanding.reduce((sum, o) => sum + calculateOrderTotals(o).balance, 0);
@@ -241,8 +296,16 @@ export default function OutstandingCredits({
     const nowIso = new Date().toISOString();
 
     try {
-      const updated = await completeOrder(supabase, norm, payment);
-      const settledId = updated?.id || norm.id || rowKey;
+      const { order: updated, error } = await recordCreditPayment(norm.id || rowKey, payment);
+      if (error || !updated) throw new Error(error || "The payment could not be saved.");
+      const settledId = updated.id || norm.id || rowKey;
+
+      if (String(updated.status || "").toUpperCase() !== STATUS.COMPLETED) {
+        // Part payment: the bill stays here, under the same invoice number, with the smaller balance.
+        if (onOrdersUpdated) await onOrdersUpdated();
+        toast.success(`Payment saved. Balance due ₹${formatINR(Number(updated.balance_due) || 0)}`);
+        return;
+      }
 
       setLocalOverrides((prev) => ({
         ...prev,
@@ -260,15 +323,15 @@ export default function OutstandingCredits({
 
       // Show the "Bill Generated" popup for the now-paid bill
       try {
-        setSettledBill(normalizeOrder({ ...norm, ...updated, items: norm.items, order_items: norm.items }));
+        setSettledBill(normalizeOrder({ ...norm, ...updated, ...metaToOrderFields(updated).fields, items: norm.items, order_items: norm.items }));
       } catch {}
 
       router.refresh();
       if (onOrdersUpdated) await onOrdersUpdated();
       toast.success('Marked as paid');
     } catch (err: any) {
-      console.error("Failed to mark credit as paid:", err);
-      toast.error(`Failed to mark order as paid: ${err?.message || err}`);
+      console.error("Failed to save the credit payment:", err);
+      toast.error(`Payment not saved: ${err?.message || err}`);
     } finally {
       setSettlingId(null);
     }
@@ -282,18 +345,6 @@ export default function OutstandingCredits({
     if (!newDate || newDate === norm.credit_due_date) return;
     setSavingDueDateId(rowKey);
 
-    let targetId = norm.id;
-    if (!isUuid(targetId)) {
-      try {
-        const { data: found } = await supabase
-          .from("orders")
-          .select("id")
-          .eq("invoice_no", norm.invoiceNo || norm.invoice_no || targetId)
-          .maybeSingle();
-        if (found?.id) targetId = found.id;
-      } catch {}
-    }
-
     setLocalOverrides((prev) => ({
       ...prev,
       [rowKey]: {
@@ -303,20 +354,7 @@ export default function OutstandingCredits({
     }));
 
     try {
-      const { error } = await supabase
-        .from("orders")
-        .update({
-          due_date: newDate,
-          credit_due_date: newDate,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", targetId)
-        .select()
-        .maybeSingle();
-
-      if (error) {
-        throw new Error(error.message);
-      }
+      await updateCreditDueDate(norm.id || rowKey, newDate);
 
       if (onOrdersUpdated) await onOrdersUpdated();
       toast.success('Due date updated');
@@ -343,7 +381,7 @@ export default function OutstandingCredits({
 
     const dueStr = norm.credit_due_date || norm.due_date;
     const dueText = dueStr ? ` The payment is due on ${formatDate(String(dueStr))}.` : "";
-    const message = `Hello ${norm.customerName},\nThis is a friendly reminder from ${BRAND_EN} regarding your pending credit invoice #${orderId} for ₹${balanceFormatted}.${dueText}\nThank you!`;
+    const message = `Hello${realCustomerName(norm.customerName) ? ` ${realCustomerName(norm.customerName)}` : ""},\nThis is a friendly reminder from ${BRAND_EN} regarding your pending credit invoice #${orderId} for ₹${balanceFormatted}.${dueText}\nThank you!`;
     const link = waLink(phone, message);
     if (!link) {
       toast.error("No valid phone number for this customer");
@@ -352,50 +390,14 @@ export default function OutstandingCredits({
     window.open(link, "_blank", "noopener,noreferrer");
   };
 
-  // Downloads the bills listed on screen, so the tab, search and period filters apply.
-  const downloadCsv = () => {
-    const isHistory = activeTab === "history";
-    const list: any[] = isHistory ? filteredHistory : filteredOutstanding;
-    if (list.length === 0) {
-      toast.error("No credit bills to download for these filters");
-      return;
-    }
-    // A leading = stops Excel from rewriting phone numbers as 9.8E+9.
-    const asText = (v: string) => (/^\d+$/.test(v) ? `="${v}"` : v);
-    const dateText = (v: string | null | undefined) => (v ? formatDDMMYYYY(v) : "");
-    const headers = [
-      "Invoice No", "Sale Date", "Customer Name", "Phone", "Address", "Items",
-      "Bill Amount", "Amount Paid", "Balance", "Due Date", "Days Overdue", "Status", "Paid On",
-    ];
-    const rows = list.map((o) => {
-      const totals = calculateOrderTotals(o);
-      const overdueDays = isHistory ? 0 : Math.max(0, o.daysOverdue || 0);
-      return [
-        o.invoice_number || o.invoice_no || o.invoiceNo || o.order_id || `INV-${String(o.id).slice(0, 8).toUpperCase()}`,
-        dateText(o.bill_date || o.created_at),
-        o.customer_name || "",
-        asText(o.customer_phone || ""),
-        o.customer_address || "",
-        (o.items || []).map((it: any) => `${it.name} x ${it.quantity}`).join("; "),
-        totals.total.toFixed(2),
-        totals.paid.toFixed(2),
-        totals.balance.toFixed(2),
-        dateText(o.credit_due_date || o.due_date),
-        overdueDays || "",
-        isHistory ? "Settled" : overdueDays > 0 ? "Overdue" : "Outstanding",
-        isHistory ? dateText(o.credit_paid_at) : "",
-      ];
-    });
-    const csv = [headers, ...rows]
-      .map((row) => row.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
-      .join("\r\n");
-    // The byte-order mark makes Excel read non-English names correctly.
-    const url = URL.createObjectURL(new Blob([String.fromCharCode(0xfeff) + csv], { type: "text/csv;charset=utf-8;" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${isHistory ? "Settled" : "Outstanding"}_Credits_${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+  /** Under the amount still due: what a part-paid bill has received so far. */
+  const paidSoFar = (order: OrderWithRelations) => {
+    const t = calculateOrderTotals(order);
+    return t.paid > 0 ? (
+      <p className="text-[10px] font-bold text-black">
+        Paid {formatCurrency(t.paid)} of {formatCurrency(t.total)}
+      </p>
+    ) : null;
   };
 
   // KPI Card Config
@@ -403,7 +405,7 @@ export default function OutstandingCredits({
     {
       label: "Amount Received",
       value: formatCurrency(totalReceived),
-      subtext: `${allHistory.length} Settled Invoices`,
+      subtext: `${filteredHistory.length} Settled Invoices`,
       icon: CheckCircle2,
       textColor: "text-emerald-600",
       bgColor: "bg-emerald-50",
@@ -413,12 +415,12 @@ export default function OutstandingCredits({
     {
       label: "Outstanding Balance",
       value: formatCurrency(totalOutstanding),
-      subtext: `${allOutstanding.length} Pending Credit Bills`,
+      subtext: `${filteredOutstanding.length} Pending Credit Bills`,
       icon: IndianRupee,
       textColor: "text-shop",
       bgColor: "bg-[#E6EEFD]/70",
       borderColor: "border-[#2F6FED]/20",
-      iconBg: "bg-[#FEF3C7] text-[#1D4ED8]",
+      iconBg: "bg-[#FEF3C7] text-[#002A9A]",
     },
     {
       label: "Total Credit Billed",
@@ -445,11 +447,13 @@ export default function OutstandingCredits({
   const pendingNorm = pendingSettle ? normalizeOrder(pendingSettle) : null;
   const pendingBalance = pendingNorm ? calculateOrderTotals(pendingNorm).balance : 0;
 
+  const exportTitle = activeTab === "outstanding" ? "Download the outstanding credit bills as CSV" : "Download the settled credit bills as CSV";
+
   return (
     <div className="space-y-5 animate-in fade-in duration-200">
       <SettlePaymentModal
         open={Boolean(pendingSettle)}
-        title={`Settle #${pendingNorm?.invoiceNo || pendingNorm?.invoice_no || ""} · ${pendingNorm?.customer_name || ""}`}
+        title={`Settle #${pendingNorm?.invoiceNo || pendingNorm?.invoice_no || ""}${pendingNorm?.customer_name ? ` · ${pendingNorm.customer_name}` : ""}`}
         balance={pendingBalance}
         order={pendingNorm}
         onClose={() => setPendingSettle(null)}
@@ -463,14 +467,14 @@ export default function OutstandingCredits({
       />
       {/* ── HEADER (matches Advance Orders) ── */}
       <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
-        <div>
+        <div className="max-sm:w-full">
           <h2 className="text-[28px] font-black text-black tracking-tight leading-tight whitespace-nowrap">Outstanding Credits</h2>
-          <p className="text-xs text-black/70 font-semibold mt-1">Track credit bills, payment dues and settlements</p>
+          <SubtitleWithExport exportButton={<ExportButton onClick={exportCSV} title={exportTitle} phone />}>Track credit bills, payment dues and settlements</SubtitleWithExport>
         </div>
 
         <div className="flex flex-wrap 2xl:flex-nowrap items-center gap-2.5 w-full xl:w-auto xl:justify-end">
-          <div className="flex flex-wrap 2xl:flex-nowrap items-center bg-white border border-black/10 rounded-2xl p-1.5 gap-0.5 shadow-xs max-w-full">
-            <span className="text-[9px] font-black text-black uppercase tracking-wider px-2">Period:</span>
+          <div className="flex flex-wrap 2xl:flex-nowrap items-center bg-white border border-black/10 rounded-2xl p-1.5 gap-0.5 shadow-xs max-w-full max-sm:grid max-sm:w-full max-sm:grid-cols-3">
+            <span className="text-[9px] font-black text-black uppercase tracking-wider px-2 max-sm:text-center">Period:</span>
             {(
               [
                 ["all", "All Time"],
@@ -484,8 +488,8 @@ export default function OutstandingCredits({
                 key={val}
                 type="button"
                 onClick={() => applyDatePreset(val)}
-                className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider whitespace-nowrap transition-all cursor-pointer ${
-                  datePreset === val ? "bg-[#1D4ED8] text-white shadow-sm" : "text-black hover:bg-black/5"
+                className={`px-2.5 py-1.5 max-sm:py-2 rounded-xl text-[10px] font-black uppercase tracking-wider whitespace-nowrap transition-all cursor-pointer ${
+                  datePreset === val ? "bg-[#002A9A] text-white shadow-sm" : "text-black hover:bg-black/5"
                 }`}
               >
                 {label}
@@ -493,7 +497,7 @@ export default function OutstandingCredits({
             ))}
           </div>
 
-          <div className="flex flex-wrap 2xl:flex-nowrap items-center bg-white border border-black/10 rounded-2xl px-3 py-2 gap-3 shadow-xs">
+          <div className="flex flex-wrap 2xl:flex-nowrap items-center bg-white border border-black/10 rounded-2xl px-3 py-2 gap-3 shadow-xs max-sm:w-full max-sm:justify-between max-sm:px-3.5 max-sm:py-2.5">
             <label className="flex items-center gap-1.5">
               <span className="text-[9px] font-black uppercase tracking-wider text-black">From:</span>
               <DateParts value={fromDate} onChange={(v: string) => {
@@ -510,28 +514,22 @@ export default function OutstandingCredits({
             </label>
           </div>
 
-          <button
-            type="button"
-            onClick={downloadCsv}
-            className="inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-xl border-2 border-[#1D4ED8] bg-white px-4 py-2.5 text-[11px] font-black uppercase tracking-wider text-[#1D4ED8] hover:bg-[#1D4ED8]/10 transition-colors cursor-pointer"
-          >
-            <Download className="w-4 h-4" /> Export CSV
-          </button>
+          <ExportButton onClick={exportCSV} title={exportTitle} />
         </div>
       </div>
 
       {/* ── STAT CARDS ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {kpiCards.map((card) => {
           const Icon = card.icon;
           return (
-            <div key={card.label} className="bg-white border border-black/10 rounded-2xl px-4 py-4 shadow-sm flex justify-between items-center gap-3">
+            <div key={card.label} className="bg-white border border-black/10 rounded-2xl px-3.5 sm:px-4 py-4 shadow-sm flex justify-between items-center gap-3">
               <div className="min-w-0">
-                <p className="text-[10px] font-black text-[#1D4ED8] uppercase tracking-wider truncate">{card.label}</p>
+                <p className="text-[10px] font-black text-[#002A9A] uppercase tracking-wider sm:truncate">{card.label}</p>
                 <p className="text-xl font-black text-black mt-1.5">{card.value}</p>
-                <p className="text-[10px] font-semibold text-black/50 mt-0.5">{card.subtext}</p>
+                <p className="text-[10px] font-semibold text-black/65 mt-0.5">{card.subtext}</p>
               </div>
-              <div className={`w-10 h-10 rounded-lg border border-black/5 flex items-center justify-center shrink-0 ${card.iconBg}`}>
+              <div className={`w-10 h-10 rounded-lg border border-black/5 flex items-center justify-center shrink-0 max-sm:hidden ${card.iconBg}`}>
                 <Icon className="w-5 h-5" />
               </div>
             </div>
@@ -540,11 +538,11 @@ export default function OutstandingCredits({
       </div>
 
       {/* ── FILTER CARD (matches Advance Orders) ── */}
-      <div className="bg-white border border-black/10 rounded-2xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <label className="block">
+      <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 shadow-sm grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+        <label className="block max-sm:col-span-2">
           <span className="block text-[9px] font-black uppercase tracking-wider text-black mb-1.5">Search Invoice No</span>
           <div className="relative">
-            <Search className="w-4 h-4 text-black/50 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-black/65 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
@@ -585,6 +583,7 @@ export default function OutstandingCredits({
             <option value="history">Settled History ({filteredHistory.length})</option>
           </select>
         </label>
+        <UserRoleFilter value={roleFilter} onChange={setRoleFilter} />
       </div>
 
       {/* ── TAB 1: OUTSTANDING TABLE ── */}
@@ -596,18 +595,18 @@ export default function OutstandingCredits({
                 <CheckCircle2 className="w-7 h-7" />
               </div>
               <p className="text-sm font-black text-gray-900">
-                {search || searchName || searchPhone || fromDate || toDate
+                {search || searchName || searchPhone || fromDate || toDate || datePreset !== "all" || roleFilter !== "ALL"
                   ? "No outstanding credit bills match your filters."
                   : "All credit invoices have been settled!"}
               </p>
-              <p className="text-xs font-medium text-gray-400 mt-1">
+              <p className="text-xs font-medium text-gray-500 mt-1">
                 New credit sales recorded at the billing counter will appear here automatically.
               </p>
             </div>
           ) : (
             <>
               {/* Mobile Card List */}
-              <div className="md:hidden divide-y divide-gray-100">
+              <div className="xl:hidden divide-y divide-gray-100">
                 {filteredOutstanding.map((order) => {
                   const isOverdue = order.daysOverdue > 0;
                   const isDueToday = order.daysOverdue === 0;
@@ -616,12 +615,15 @@ export default function OutstandingCredits({
                     <div key={order.id} className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <p className="font-black text-gray-900 text-sm">{order.customer_name}</p>
-                          <p className="text-xs font-mono font-bold text-shop mt-0.5">
+                          <p className="font-black text-gray-900 text-sm">{saleCustomerName(order.customer_name)} <CreatedByBadge role={order.created_by} className="ml-1 align-middle" /></p>
+                          <p className="text-xs font-bold text-black mt-0.5">
                             {order.invoice_number || order.invoice_no || order.invoiceNo || order.order_id || `#INV-${String(order.id).slice(0, 8).toUpperCase()}`} • {order.customer_phone || "No phone"}
                           </p>
                         </div>
-                        <p className="font-black text-rose-600 text-base">{formatCurrency(calculateOrderTotals(order).balance)}</p>
+                        <div className="text-right">
+                          <p className="font-black text-rose-600 text-base">{formatCurrency(calculateOrderTotals(order).balance)}</p>
+                          {paidSoFar(order)}
+                        </div>
                       </div>
 
                       <div className="flex items-center flex-wrap gap-2 text-xs">
@@ -630,6 +632,9 @@ export default function OutstandingCredits({
                         </span>
                         <div className="flex items-center gap-1.5">
                           <span className="text-[11px] font-bold text-gray-500">Due:</span>
+                          {readOnly ? (
+                            <span className="font-bold text-black">{formatDate(order.credit_due_date)}</span>
+                          ) : (
                           <DateParts
                             value={order.credit_due_date || ""}
                             disabled={savingDueDateId === order.id}
@@ -642,6 +647,7 @@ export default function OutstandingCredits({
                                 : "bg-gray-50 text-gray-700 border-gray-200"
                             }`}
                           />
+                          )}
                         </div>
                         {(isOverdue || isDueToday) && (
                           <span
@@ -696,15 +702,17 @@ export default function OutstandingCredits({
                           )}
                         </div>
 
+                        {!readOnly && (
                         <button
                           type="button"
                           onClick={() => void handleMarkAsPaid(order)}
                           disabled={Boolean(settlingId && (settlingId === order.id || settlingId === order.invoiceNo || settlingId === order.invoice_no))}
-                          className="bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white font-black uppercase tracking-wider px-3 h-8 rounded-lg transition-colors text-[10px] shadow-sm inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                          className="bg-[#002A9A] hover:bg-[#001F73] text-white font-black uppercase tracking-wider px-3 h-8 rounded-lg transition-colors text-[10px] shadow-sm inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>{settlingId && (settlingId === order.id || settlingId === order.invoiceNo || settlingId === order.invoice_no) ? "Saving..." : "Mark as Paid"}</span>
                         </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -712,16 +720,16 @@ export default function OutstandingCredits({
               </div>
 
               {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto">
+              <div className="hidden xl:block overflow-x-auto">
                 <table className="w-full text-left text-xs whitespace-nowrap">
                   <thead className="border-b border-black/10 text-[11px] font-black text-black uppercase tracking-wider select-none">
                     <tr>
-                      <th className="px-4 py-4">Invoice #</th>
-                      <th className="px-4 py-4">Customer</th>
-                      <th className="px-4 py-4">Sale Date</th>
-                      <th className="px-4 py-4">Due Date</th>
-                      <th className="px-4 py-4 text-right">Amount</th>
-                      <th className="px-4 py-4 text-center">Actions</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4">Invoice #</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4">Customer</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4">Sale Date</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4">Due Date</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4 text-right">Amount</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4 text-center">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/5">
@@ -730,19 +738,23 @@ export default function OutstandingCredits({
                       const isDueToday = order.daysOverdue === 0;
 
                       return (
-                        <tr key={order.id} className="hover:bg-[#F7F9FE] transition-colors">
-                          <td className="px-4 py-4 font-medium text-black">
+                        <tr key={order.id} className="hover:bg-[#F8FAFD] transition-colors">
+                          <td className="px-4 max-[1439px]:px-2 py-4 font-medium text-black">
                             {order.invoice_number || order.invoice_no || order.invoiceNo || order.order_id || `#INV-${String(order.id).slice(0, 8).toUpperCase()}`}
+                            <CreatedByBadge role={order.created_by} className="mt-1 flex w-fit" />
                           </td>
-                          <td className="px-4 py-4">
-                            <div className="font-bold text-black text-xs">{order.customer_name || "Guest"}</div>
-                            <div className="font-mono text-[10px] text-black/60 font-bold">{order.customer_phone || "—"}</div>
+                          <td className="px-4 max-[1439px]:px-2 py-4">
+                            <div className="min-w-28 whitespace-normal break-words font-bold text-black text-xs">{saleCustomerName(order.customer_name)}</div>
+                            <div className="font-mono text-[10px] text-black/70 font-bold">{order.customer_phone || "—"}</div>
                           </td>
-                          <td className="px-4 py-4 font-black text-black">
+                          <td className="px-4 max-[1439px]:px-2 py-4 font-black text-black">
                             {formatDate(order.bill_date || order.created_at)}
                           </td>
-                          <td className="px-4 py-4">
-                            <div className="flex items-center gap-2">
+                          <td className="px-4 max-[1439px]:px-2 py-4">
+                            <div className="flex items-center gap-2 max-[1439px]:flex-col max-[1439px]:items-start max-[1439px]:gap-1">
+                              {readOnly ? (
+                                <span className="font-bold text-black">{formatDate(order.credit_due_date)}</span>
+                              ) : (
                               <DateParts
                                 value={order.credit_due_date || ""}
                                 disabled={savingDueDateId === order.id}
@@ -755,6 +767,7 @@ export default function OutstandingCredits({
                                     : "bg-gray-50 text-gray-700 border-gray-200 focus:border-[#2F6FED]"
                                 }`}
                               />
+                              )}
                               {(isOverdue || isDueToday) && (
                                 <span
                                   className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
@@ -766,10 +779,11 @@ export default function OutstandingCredits({
                               )}
                             </div>
                           </td>
-                          <td className="px-4 py-4 text-right font-black text-rose-600 text-sm">
+                          <td className="px-4 max-[1439px]:px-2 py-4 text-right font-black text-rose-600 text-sm">
                             {formatCurrency(calculateOrderTotals(order).balance)}
+                            {paidSoFar(order)}
                           </td>
-                          <td className="px-4 py-4">
+                          <td className="px-4 max-[1439px]:px-2 py-4">
                             <div className="flex items-center justify-center gap-1.5">
                               {onViewInvoice && (
                                 <button
@@ -785,7 +799,7 @@ export default function OutstandingCredits({
                                 <button
                                   type="button"
                                   onClick={() => onPrintInvoice(order.id)}
-                                  className="flex items-center justify-center w-8 h-8 bg-[#2F6FED]/15 hover:bg-[#2F6FED]/30 text-[#1E3A8A] rounded-lg transition-colors cursor-pointer"
+                                  className="flex items-center justify-center w-8 h-8 bg-[#2F6FED]/15 hover:bg-[#2F6FED]/30 text-[#001F73] rounded-lg transition-colors cursor-pointer"
                                   title="Print Receipt"
                                 >
                                   <Printer className="w-4 h-4" />
@@ -813,15 +827,17 @@ export default function OutstandingCredits({
                                   <Trash2 className="w-4 h-4" />
                                 </button>
                               )}
+                              {!readOnly && (
                               <button
                                 type="button"
                                 onClick={() => void handleMarkAsPaid(order)}
                                 disabled={Boolean(settlingId && (settlingId === order.id || settlingId === order.invoiceNo || settlingId === order.invoice_no))}
-                                className="ml-1 bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white font-black uppercase tracking-wider px-3 h-8 rounded-lg transition-colors text-[10px] shadow-sm inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                className="ml-1 bg-[#002A9A] hover:bg-[#001F73] text-white font-black uppercase tracking-wider px-3 h-8 rounded-lg transition-colors text-[10px] shadow-sm inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>{settlingId && (settlingId === order.id || settlingId === order.invoiceNo || settlingId === order.invoice_no) ? "Saving..." : "Mark as Paid"}</span>
                               </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -838,18 +854,18 @@ export default function OutstandingCredits({
       {/* ── TAB 2: SETTLED HISTORY TABLE ── */}
       {activeTab === "history" && (
         <div className="bg-white border border-black/10 rounded-2xl overflow-hidden shadow-sm">
-          <div className="flex items-center gap-3 px-4 py-3.5 border-b border-black/10 bg-[#EEF4FF]/60">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#2F6FED]/20 text-[#1E3A8A]"><History className="w-4 h-4" /></span>
+          <div className="flex items-center gap-3 px-4 py-3.5 border-b border-black/10 bg-[#E6EEFD]/60">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#2F6FED]/20 text-[#001F73]"><History className="w-4 h-4" /></span>
             <div>
               <h3 className="text-[11px] font-black text-black uppercase tracking-wider">Credit Settlement History</h3>
-              <p className="text-[10px] font-semibold text-black/50">All credit bills that have been marked as settled & paid</p>
+              <p className="text-[10px] font-semibold text-black/65">All credit bills that have been marked as settled & paid</p>
             </div>
           </div>
 
           {filteredHistory.length === 0 ? (
             <div className="p-10 text-center">
-              <p className="text-xs font-black text-gray-400">
-                {search || searchName || searchPhone || fromDate || toDate
+              <p className="text-xs font-black text-gray-500">
+                {search || searchName || searchPhone || fromDate || toDate || datePreset !== "all" || roleFilter !== "ALL"
                   ? "No settled credit bills match your search criteria."
                   : "No credit bills have been settled yet."}
               </p>
@@ -857,13 +873,13 @@ export default function OutstandingCredits({
           ) : (
             <>
               {/* Mobile Card List */}
-              <div className="md:hidden divide-y divide-gray-100">
+              <div className="xl:hidden divide-y divide-gray-100">
                 {filteredHistory.map((order) => (
                   <div key={order.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="font-black text-gray-900 text-sm">{order.customer_name}</p>
-                        <p className="text-xs font-mono font-bold text-gray-500 mt-0.5">
+                        <p className="font-black text-gray-900 text-sm">{saleCustomerName(order.customer_name)}</p>
+                        <p className="text-xs font-bold text-black mt-0.5">
                           {order.invoice_number || order.invoice_no || order.invoiceNo || order.order_id || `#INV-${String(order.id).slice(0, 8).toUpperCase()}`} • {order.customer_phone || "No phone"}
                         </p>
                       </div>
@@ -924,40 +940,40 @@ export default function OutstandingCredits({
               </div>
 
               {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto">
+              <div className="hidden xl:block overflow-x-auto">
                 <table className="w-full text-left text-xs whitespace-nowrap">
                   <thead className="border-b border-black/10 text-[11px] font-black text-black uppercase tracking-wider select-none">
                     <tr>
-                      <th className="px-4 py-4">Invoice #</th>
-                      <th className="px-4 py-4">Customer</th>
-                      <th className="px-4 py-4">Sale Date</th>
-                      <th className="px-4 py-4">Settled On</th>
-                      <th className="px-4 py-4 text-right">Amount</th>
-                      <th className="px-4 py-4 text-center">Actions</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4">Invoice #</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4">Customer</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4">Sale Date</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4">Settled On</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4 text-right">Amount</th>
+                      <th className="px-4 max-[1439px]:px-2 py-4 text-center">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/5">
                     {filteredHistory.map((order) => (
-                      <tr key={order.id} className="hover:bg-[#F7F9FE] transition-colors">
-                        <td className="px-4 py-4 font-medium text-black">
+                      <tr key={order.id} className="hover:bg-[#F8FAFD] transition-colors">
+                        <td className="px-4 max-[1439px]:px-2 py-4 font-medium text-black">
                           {order.invoice_number || order.invoice_no || order.invoiceNo || order.order_id || `#INV-${String(order.id).slice(0, 8).toUpperCase()}`}
                         </td>
-                        <td className="px-4 py-4">
-                          <div className="font-bold text-black text-xs">{order.customer_name || "Guest"}</div>
-                          <div className="font-mono text-[10px] text-black/60 font-bold">{order.customer_phone || "—"}</div>
+                        <td className="px-4 max-[1439px]:px-2 py-4">
+                          <div className="min-w-28 whitespace-normal break-words font-bold text-black text-xs">{saleCustomerName(order.customer_name)}</div>
+                          <div className="font-mono text-[10px] text-black/70 font-bold">{order.customer_phone || "—"}</div>
                         </td>
-                        <td className="px-4 py-4 font-black text-black">
+                        <td className="px-4 max-[1439px]:px-2 py-4 font-black text-black">
                           {formatDate(order.bill_date || order.created_at)}
                         </td>
-                        <td className="px-4 py-4">
+                        <td className="px-4 max-[1439px]:px-2 py-4">
                           <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             Paid on {formatDate(order.credit_paid_at || order.bill_date)}
                           </span>
                         </td>
-                        <td className="px-4 py-4 text-right font-black text-gray-900 text-sm">
+                        <td className="px-4 max-[1439px]:px-2 py-4 text-right font-black text-gray-900 text-sm">
                           {formatCurrency(calculateOrderTotals(order).total)}
                         </td>
-                        <td className="px-4 py-4">
+                        <td className="px-4 max-[1439px]:px-2 py-4">
                           <div className="flex items-center justify-center gap-1.5">
                             {onViewInvoice && (
                               <button
@@ -973,7 +989,7 @@ export default function OutstandingCredits({
                               <button
                                 type="button"
                                 onClick={() => onPrintInvoice(order.id)}
-                                className="flex items-center justify-center w-8 h-8 bg-[#2F6FED]/15 hover:bg-[#2F6FED]/30 text-[#1E3A8A] rounded-lg transition-colors cursor-pointer"
+                                className="flex items-center justify-center w-8 h-8 bg-[#2F6FED]/15 hover:bg-[#2F6FED]/30 text-[#001F73] rounded-lg transition-colors cursor-pointer"
                                 title="Print Receipt"
                               >
                                 <Printer className="w-4 h-4" />

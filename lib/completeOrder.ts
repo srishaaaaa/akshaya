@@ -8,7 +8,16 @@ export interface SettlementPayment {
   mode: SettleMode;
   cash?: number;
   gpay?: number;
+  /** What is paid now; left out = the whole balance. */
+  amount?: number;
+  /** One key per confirmation, so a retry is never counted twice. */
+  key?: string;
 }
+
+/**
+ * Closes a credit bill in full on a database that does not have rnr_record_credit_payment yet
+ * (2026-12-23 update). The invoice number is never changed. Called by dbStore.recordCreditPayment.
+ */
 
 export async function completeOrder(
   supabase: SupabaseClient,
@@ -58,21 +67,10 @@ export async function completeOrder(
     settle: { mode, cash: settleCash, gpay: settleGpay, amount: balanceNow, at: nowIso },
   });
 
-  let officialInvoiceNo = fullRow.invoice_no || fullRow.invoiceNo || invoiceNo;
-  if (officialInvoiceNo && String(officialInvoiceNo).toUpperCase().startsWith('DEP-')) {
-    officialInvoiceNo = String(officialInvoiceNo).replace(/^DEP-/i, fullRow.sale_channel === 'wholesale' ? 'WS-' : 'INV-');
-  } else if (!officialInvoiceNo || !/^(INV|WS)-/i.test(String(officialInvoiceNo))) {
-    const d = new Date();
-    const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
-    const rand = Math.floor(1000 + Math.random() * 9000);
-    officialInvoiceNo = `${fullRow.sale_channel === 'wholesale' ? 'WS' : 'INV'}-${ymd}-${rand}`;
-  }
-
   const { data, error } = await supabase
     .from('orders')
     .update({
       status: STATUS.COMPLETED,
-      invoice_no: officialInvoiceNo,
       credit_status: 'paid',
       balance_due: 0,
       amount_paid: orderTotal,
@@ -84,24 +82,6 @@ export async function completeOrder(
     .eq('id', targetId)
     .select()
     .maybeSingle();
-
-  // Best effort sync with advance_orders table if matching
-  const cleanId = String(invoiceNo || targetId).trim();
-  if (cleanId) {
-    try {
-      await supabase
-        .from('advance_orders')
-        .update({
-          status: 'completed',
-          deposit_amount: orderTotal,
-          completed_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .or(isUuid(cleanId) ? `id.eq.${cleanId},deposit_id.eq.${cleanId}` : `deposit_id.eq.${cleanId}`);
-    } catch {
-      // non-fatal
-    }
-  }
 
   if (error || !data) {
     throw new Error(error?.message ?? 'Update affected 0 rows (check RLS UPDATE policy)');

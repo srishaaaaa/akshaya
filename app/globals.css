@@ -1,11 +1,11 @@
 @import "tailwindcss";
 
 :root {
-  --shop-card-rgb: 0 42 154;
-  --shop-accent-rgb: 47 111 237;
-  --shop-soft-rgb: 243 247 255;
-  --shop-tint-rgb: 243 247 255;
-  --shop-deep-rgb: 0 42 154;
+  --shop-card-rgb: 13 71 161;
+  --shop-accent-rgb: 100 181 246;
+  --shop-soft-rgb: 245 249 255;
+  --shop-tint-rgb: 245 249 255;
+  --shop-deep-rgb: 13 71 161;
   --shop-on-card: #FFFFFF;
 
   --primary: #002A9A;
@@ -24,7 +24,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Custom scrollbar in Akshaya blue */
+/* Custom scrollbar in the shop colour and gold */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -56,7 +56,7 @@ body {
   background-color: #FFFFFF !important;
 }
 .border-shopSoft {
-  border-color: rgb(var(--shop-soft-rgb, 243 247 255)) !important;
+  border-color: rgb(var(--shop-soft-rgb, 245 249 255)) !important;
 }
 
 .minimal-input {
@@ -109,6 +109,20 @@ input[type="number"] {
   }
 }
 
+/* The slip is built in #print-root, the first thing in <body>, just before the print window opens.
+   On screen it stays out of the page flow, otherwise it pushes the whole page down by its own height.
+   Not display:none: the thermal slip is measured on screen to set the length of the printed roll. */
+@media screen {
+  #print-root {
+    position: fixed;
+    top: 0;
+    left: -10000px;
+    width: 100%;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
 /* ── PRINT STYLES — A4 & Thermal Invoices ─────────────────────────── */
 @media print {
   /* Strict Isolation: hide every direct child of body except #print-root */
@@ -151,4 +165,18 @@ input[type="number"] {
 @keyframes shimmer {
   from { transform: translateX(0) skewX(-20deg); }
   to { transform: translateX(520%) skewX(-20deg); }
+}
+
+/* English / தமிழ் labels: Tamil text never gets the capitals or wide letter spacing used by the
+   English labels (that breaks Tamil letters), and uses the device's Tamil font
+   (Nirmala UI on Windows, Noto Sans Tamil on Android, Tamil Sangam MN on iPhone/Mac). */
+:lang(ta),
+.tamil-label {
+  font-family: "Nirmala UI", "Noto Sans Tamil", "Tamil Sangam MN", "Latha", var(--font-poppins), sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+}
+/* Tamil letters need a little more size than the tiny English capitals to stay readable. */
+.tamil-label {
+  font-size: max(1em, 11px);
 }

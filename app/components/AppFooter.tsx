@@ -12,14 +12,14 @@ export default function AppFooter({ className = "" }: { className?: string }) {
             href="https://www.cenexasystems.com/"
             target="_blank"
             rel="noopener noreferrer"
-            className="font-black text-[#1D4ED8] hover:underline"
+            className="font-black text-[#002A9A] hover:underline"
           >
             Cenexa Systems
           </a>{" "}
           @2026
         </p>
-        <p className="flex items-center gap-1.5 font-black italic text-black/50">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#1D4ED8]" />
+        <p className="flex items-center gap-1.5 font-black italic text-black/65">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#002A9A]" />
           {BRAND_EN}
         </p>
       </div>

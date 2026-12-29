@@ -53,15 +53,24 @@ export function isUnsettledCreditOrder(order: {
 }
 
 /**
- * Derived invoice title rule:
- * "CREDIT INVOICE" until the order is COMPLETED, and only then "TAX INVOICE".
+ * Invoice title, the same on every format (preview, A4 / PDF, thermal, the shared invoice page):
+ * every sale is a "TAX INVOICE"; only an advance deposit that is not settled yet is an "ADVANCE RECEIPT".
  */
+export function invoiceTitleFor(o: { isAdvance: boolean; isSettled: boolean }): 'TAX INVOICE' | 'ADVANCE RECEIPT' {
+  return o.isAdvance && !o.isSettled ? 'ADVANCE RECEIPT' : 'TAX INVOICE';
+}
+
+/** Title for an order row (kept for older callers): see invoiceTitleFor. */
 export function getInvoiceTitle(order: {
   payment_method?: string | null;
   payment_mode?: string | null;
   is_credit?: boolean | null;
   status?: string | null;
   credit_status?: string | null;
-}): 'CREDIT INVOICE' | 'TAX INVOICE' {
-  return isUnsettledCreditOrder(order) ? 'CREDIT INVOICE' : 'TAX INVOICE';
+  is_advance?: boolean | null;
+}): 'TAX INVOICE' | 'ADVANCE RECEIPT' {
+  return invoiceTitleFor({
+    isAdvance: Boolean(order.is_advance),
+    isSettled: String(order.status || '').toUpperCase() === ORDER_STATUS.COMPLETED || order.credit_status === CREDIT_STATUS.PAID,
+  });
 }

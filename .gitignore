@@ -51,6 +51,5 @@ screenshots/
 # local-only files
 local_db.sqlite
 
-# local tooling
-/.claude/
-tsconfig.tsbuildinfo
+# keep the template env file
+!.env.example

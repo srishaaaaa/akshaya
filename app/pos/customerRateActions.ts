@@ -2,7 +2,7 @@
 
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
-const MIGRATION_HINT = "Customer rates need a database update: run supabase_wholesale_migration.sql in Supabase.";
+const MIGRATION_HINT = "Customer rates need a database update: run supabase_migrations/2026-12-29_customer_rates.sql in Supabase.";
 
 const friendly = (err: any, fallback: string) => {
   const msg = String(err?.message || "");

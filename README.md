@@ -2,17 +2,29 @@
 
 PWA point-of-sale for **Akshaya Products** (Gouthaman R S), 20/50, Kutty Street, Conron Smith Nagar, Purasaiwakkam, Chennai - 600086.
 
-Garlic & onion billing by weight (kg with grams), **separate Retail and Wholesale counters** sharing one inventory, customer-wise rates, a Customers CRM per counter, advance orders, credit/outstanding, WhatsApp receipts, inventory and stock ledger, expenses, premium coupons and birthdays.
+One billing panel for garlic and small onion, sold by weight in kg and grams. It includes:
+- Item-level GST (HSN, CGST / SGST per rate)
+- Quotations (QT-YYYY-00001)
+- Bills, advances and credit on one invoice series (INV-YYYY-00001)
+- Customer-wise special rates and a Customers CRM
+- Inventory with selling options and a stock ledger
+- Expenses, premium coupons and anniversary offers
 
-Invoices follow the Akshaya Products bill book (GSTIN, M/s., Party GST No., Particulars / Weight Kg.Gr. / Rate Per Kg. / Amount Rs.P.).
+Every order, advance, credit bill and quotation shows who made it (Admin / Staff / Sales).
+
+Invoices follow the Akshaya Products bill book: GSTIN, M/s., Party GST No., and columns Particulars / Weight Kg.Gr. / Rate Per Kg. / Amount Rs.P. Thermal slips print text only, with no logo.
 
 ## Setup
 1. `npm install`
-2. Create `.env.local` with `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
-3. Run `supabase_NEW_PROJECT_SETUP.sql` once in the Supabase SQL Editor (new project).
-   For an existing project run `supabase_wholesale_migration.sql` (wholesale, kg weights, customer rates) and optionally `supabase_akshaya_catalogue.sql` (shop profile + price list).
+2. Create `.env.local` with:
+   - `NEXT_PUBLIC_SUPABASE_URL`
+   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   - `ADMIN_PASSCODE`
+   - `STAFF_PASSCODE`
+3. Run these in the Supabase SQL Editor, in order:
+   1. `supabase_NEW_PROJECT_SETUP.sql` (schema and server functions; safe to run again)
+   2. `supabase_migrations/2026-12-29_customer_rates.sql` (customer-wise rates and anniversary date)
+   3. `supabase_akshaya_catalogue.sql` (garlic & onion price list)
 4. `npm run dev`
 
 Theme: blue and white. Shop details are editable in Store Settings.
-
-Retail / Wholesale: switch counters at the top of the sidebar. Bills (INV- / WS-), advances, outstanding, analytics, customers, customer rates, expenses, coupons and birthdays are kept per counter; inventory is shared.

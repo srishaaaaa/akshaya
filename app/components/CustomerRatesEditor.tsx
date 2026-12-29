@@ -27,7 +27,7 @@ const phoneKey = (phone: string) => (phone || "").replace(/\D/g, "").slice(-10);
 const inr = (n: number) => `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /**
- * Customer-wise rates for one counter (Retail or Wholesale).
+ * Customer-wise special rates.
  * Give `productId` to manage every customer's rate for one product (Inventory),
  * or `customer` to manage one customer's rates across products (Customers).
  */
@@ -351,7 +351,7 @@ export default function CustomerRatesEditor({
       )}
       {shown.length === 0 ? (
         <p className="rounded-lg border border-dashed border-black/15 px-3 py-4 text-center text-xs font-semibold text-black/50">
-          No customer-wise rates yet on the {channel === "wholesale" ? "Wholesale" : "Retail"} counter.
+          No special customer rates yet.
         </p>
       ) : (
         <div className="divide-y divide-black/5 rounded-lg border border-black/10">

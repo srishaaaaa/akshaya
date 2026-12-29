@@ -1,3 +1,5 @@
+import { calcLineTaxBill, hasLineTax, type RateBreakdown, type TaxLineResult } from './gst';
+
 /**
  * lib/orderTotals.ts
  *
@@ -29,6 +31,14 @@ export interface OrderTotals {
   paid: number;
   balance: number;
   isGst: boolean;
+  /** True for bills where every line carries its own GST rate (from 2026-12-20). */
+  lineTax: boolean;
+  /** GST by rate (taxable value, GST, CGST, SGST). One row per rate; empty with no GST. */
+  gstBreakdown: RateBreakdown[];
+  /** Per-line GST results, same order as the items (line-tax bills only). */
+  taxLines: TaxLineResult[];
+  /** "inclusive" | "exclusive" | "mixed" for line-tax bills. */
+  lineTaxMode: 'inclusive' | 'exclusive' | 'mixed' | null;
 }
 
 export type BillTotalsResult = OrderTotals;
@@ -130,6 +140,10 @@ export function calculateBillTotals(input: BillCalculationInput | any): BillTota
       paid: 0,
       balance: 0,
       isGst: false,
+      lineTax: false,
+      gstBreakdown: [],
+      taxLines: [],
+      lineTaxMode: null,
     };
   }
 
@@ -230,6 +244,23 @@ export function calculateBillTotals(input: BillCalculationInput | any): BillTota
     ) * 100
   ) / 100;
 
+  // 5a. Item-level GST (bills from 2026-12-20): every line has its own rate and Inclusive/Exclusive.
+  const lineTax = hasLineTax(items);
+  let lineBill: ReturnType<typeof calcLineTaxBill> | null = null;
+  if (lineTax) {
+    lineBill = calcLineTaxBill({
+      items: items.map((it) => ({
+        price: Number(it.snapshot_price ?? it.price ?? it.rate ?? it.unit_price ?? it.base_price ?? 0),
+        qty: Number(it.quantity ?? it.qty ?? 1),
+        gst_rate: it.gst_rate === null || it.gst_rate === undefined || it.gst_rate === '' ? 0 : Number(it.gst_rate),
+        tax_mode: it.tax_mode,
+      })),
+      manualDiscount,
+      couponDiscount: Math.max(0, totalDiscount - manualDiscount),
+      delivery: deliveryFee,
+    });
+  }
+
   // 5. GST determination and mode
   const rawGstRate = Number(
     input.gstPercentage ??
@@ -292,12 +323,19 @@ export function calculateBillTotals(input: BillCalculationInput | any): BillTota
     taxableAmount = netAfterDiscount;
   }
 
-  // CGST and SGST: strict 50/50 split to the paisa
+  if (lineBill) {
+    taxableAmount = lineBill.taxable;
+    gstAmount = lineBill.gst;
+    gstPercent = lineBill.singleRate ?? 0;
+    taxMode = lineBill.mode === 'exclusive' ? 'exclusive' : 'inclusive';
+  }
+
+  // CGST and SGST: strict 50/50 split to the paisa (per rate for line-tax bills)
   const gstPaise = Math.round(gstAmount * 100);
   const cgstPaise = Math.floor(gstPaise / 2);
   const sgstPaise = gstPaise - cgstPaise;
-  const cgst = cgstPaise / 100;
-  const sgst = sgstPaise / 100;
+  const cgst = lineBill ? lineBill.cgst : cgstPaise / 100;
+  const sgst = lineBill ? lineBill.sgst : sgstPaise / 100;
 
   // 6. Grand Total
   // Exclusive: taxable + gst + delivery
@@ -370,7 +408,15 @@ export function calculateBillTotals(input: BillCalculationInput | any): BillTota
     total: grandTotal,
     paid,
     balance,
-    isGst: isGstExplicit && gstPercent > 0,
+    isGst: lineBill ? gstAmount > 0 : isGstExplicit && gstPercent > 0,
+    lineTax,
+    gstBreakdown: lineBill
+      ? lineBill.breakdown
+      : gstAmount > 0
+      ? [{ rate: gstPercent, taxable: taxableAmount, gst: gstAmount, cgst, sgst, inclusive: taxMode === 'inclusive' ? gstAmount : 0, exclusive: taxMode === 'exclusive' ? gstAmount : 0 }]
+      : [],
+    taxLines: lineBill ? lineBill.lines : [],
+    lineTaxMode: lineBill ? lineBill.mode : null,
   };
 }
 

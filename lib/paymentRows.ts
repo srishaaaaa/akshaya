@@ -3,6 +3,7 @@
 // The "how was this bill paid" lines shown on invoices, thermal receipts and the
 // Order Details popup, so every screen shows the same split-up.
 
+import type { CreditPayment } from './orderMeta';
 import { getOrderTotals } from './orderTotals';
 
 export type PayRow = { label: string; value: string; strong?: boolean; tone?: 'good' | 'bad' };
@@ -61,6 +62,21 @@ export function buildPaymentRows(order: any): PayRow[] {
     return rows;
   };
 
+  // Payment history of a credit bill, once there is more to show than one full payment.
+  const creditPayments: CreditPayment[] = isCredit && Array.isArray(o.credit_payments) ? o.credit_payments : [];
+  const historyRows: PayRow[] =
+    creditPayments.length > 1 || (creditPayments.length === 1 && !isSettled)
+      ? creditPayments.flatMap((p, i) => [
+          {
+            label: `Payment ${i + 1} (${fmtShort(p.at)})${p.mode === "SPLIT" ? "" : p.mode === "GPAY" ? " by GPay" : " by Cash"}:`,
+            value: money(p.amount),
+          },
+          ...(p.mode === "SPLIT"
+            ? [{ label: "  Cash:", value: money(p.cash) }, { label: "  GPay:", value: money(p.gpay) }]
+            : []),
+        ])
+      : [];
+
   if (isCredit || isAdvance) {
     const kind = isCredit ? "Credit" : "Advance";
     // Amount received before settlement (at billing for credit, deposit for advance)
@@ -75,7 +91,8 @@ export function buildPaymentRows(order: any): PayRow[] {
         payRows.push({ label: isCredit ? "Paid at Billing:" : "Advance Paid:", value: money(paidEarlier) });
         if (isAdvance) payRows.push(...viaRows(billMode, billSplitCash, billSplitGpay, "Advance Paid Via:"));
       }
-      if (settleAmount > 0 || settleMode) {
+      payRows.push(...historyRows);
+      if (historyRows.length === 0 && (settleAmount > 0 || settleMode)) {
         payRows.push({ label: `${isCredit ? "Credit" : "Balance"} Settled${o.credit_paid_at ? " (" + fmtShort(o.credit_paid_at) + ")" : ""}:`, value: money(settleAmount || totals.grandTotal - paidEarlier) });
         payRows.push(...viaRows(settleMode || "CASH", settleCash, settleGpay, "Balance Paid Via:"));
       }
@@ -92,6 +109,7 @@ export function buildPaymentRows(order: any): PayRow[] {
         }
       }
     } else {
+      payRows.push(...historyRows);
       payRows.push({ label: isCredit ? "Paid So Far:" : "Advance Paid:", value: money(totals.paid), strong: true });
       if (isAdvance && totals.paid > 0) payRows.push(...viaRows(billMode, billSplitCash, billSplitGpay, "Advance Paid Via:"));
     }

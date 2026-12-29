@@ -91,11 +91,11 @@ export default function PayView({
   const ss = String(secondsLeft % 60).padStart(2, "0");
 
   return (
-    <main className="min-h-screen bg-white px-4 py-6 sm:py-10">
+    <main className="min-h-dvh bg-white px-4 py-6 sm:py-10">
       <div className="mx-auto w-full max-w-sm overflow-hidden rounded-3xl bg-white shadow-xl">
         {/* Header */}
-        <div className="bg-[#2B1A20] px-6 py-6 text-center">
-          <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#D6B36A]">{shop}</p>
+        <div className="bg-[#0A2540] px-6 py-6 text-center">
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#2F6FED]">{shop}</p>
           <p className="mt-1 text-sm text-white/85">
             {customerName ? `Hi ${customerName}, your bill` : "Your bill"}
           </p>
@@ -150,7 +150,7 @@ export default function PayView({
           )}
 
           {/* Details */}
-          <div className="space-y-2.5 rounded-2xl bg-[#F6F3EC] p-4 text-sm">
+          <div className="space-y-2.5 rounded-2xl bg-[#F3F6FA] p-4 text-sm">
             <div className="flex items-center justify-between gap-3">
               <span className="text-gray-600">Pay to</span>
               <span className="text-right font-bold text-black">{payee}</span>

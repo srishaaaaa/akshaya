@@ -16,7 +16,7 @@ export type OfficialCourseCategory = (typeof OFFICIAL_COURSE_CATEGORIES)[number]
 
 /**
  * Built-in starter catalogue. Intentionally empty: Akshaya Products manages its
- * products in Inventory (Supabase). Akshaya Products starter items are seeded by supabase_NEW_PROJECT_SETUP.sql (section G4).
+ * products in Inventory (Supabase).
  */
 export const BROCHURE_CATALOGUE_ITEMS: CatalogItem[] = [];
 

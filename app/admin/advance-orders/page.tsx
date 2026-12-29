@@ -1,5 +1,6 @@
 "use client";
 
+import { saleCustomerName } from "@/lib/customerName";
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -23,7 +24,7 @@ import { ORDER_STATUS, ADVANCE_STATUS_DB, STATUS } from "@/lib/orderStatus";
 import { normalizeOrder } from "@/lib/normalizeOrder";
 import { isUuid } from "@/lib/ids";
 import { toast } from "@/lib/toast";
-import { completeOrder } from "@/lib/completeOrder";
+import { finalizeAdvanceOrder } from "@/app/pos/actions";
 import InvoiceModal from "@/app/components/InvoiceModal";
 
 import { getOrderTotals, calculateOrderTotals } from "@/lib/orderTotals";
@@ -147,10 +148,11 @@ export default function AdminAdvanceOrdersPage() {
           "id, invoice_no, customer_name, phone, address, status, order_type, is_advance," +
           " subtotal, total, amount_paid, balance_due, gst_enabled, total_gst, gst_amount," +
           " discount_amount, manual_discount_amount, manual_discount_type, manual_discount_value," +
-          " delivery_charge, shipping, created_at, items," +
+          " delivery_charge, shipping, created_at, items, reference_number, split_details," +
           " order_items(id, product_name, name, quantity, base_price, line_total)"
         )
-        .or("order_type.eq.ADVANCE,order_type.eq.advance,is_advance.eq.true")
+        // A settled advance order is a normal final bill (same number) that remembers its deposit.
+        .or("order_type.eq.ADVANCE,order_type.eq.advance,is_advance.eq.true,split_details->>advance_paid.not.is.null")
         .order("created_at", { ascending: false });
 
       if (seq !== fetchSeqRef.current) return; // Stale fetch — discard
@@ -163,7 +165,10 @@ export default function AdminAdvanceOrdersPage() {
         return;
       }
 
-      const normalized = (data || []).map(normalizeOrder);
+      // Older advance orders are listed by their own DEP row, so leave out the separate final bill.
+      const normalized = (data || [])
+        .filter((o: any) => !String(o.reference_number || "").toUpperCase().startsWith("DEP-"))
+        .map(normalizeOrder);
       setAdvanceOrders(normalized as any);
     } catch (err: any) {
       if (seq !== fetchSeqRef.current) return;
@@ -201,7 +206,29 @@ export default function AdminAdvanceOrdersPage() {
       let updatedRow: any;
 
       if (newStatus === STATUS.COMPLETED) {
-        updatedRow = await completeOrder(supabase, o);
+        // Same path as Receive balance in the POS: final bill under the same number, stock taken once.
+        const totals = getOrderTotals(o);
+        const advanceNo = o.invoice_no || o.id;
+        const done = await finalizeAdvanceOrder({
+          advanceOrderId: advanceNo,
+          invoiceId: "AUTO",
+          isGst: totals.gstAmount > 0,
+          gstPercentage: totals.gstPercent,
+          discountType: totals.discountType,
+          discountValue: totals.discountValue,
+          discountAmount: totals.discount,
+          deliveryFee: totals.deliveryFee,
+          paymentMode: "CASH",
+          billDate: new Date().toISOString(),
+        });
+        if (done.error) throw new Error(done.error);
+        const { data: bill, error: billErr } = await supabase
+          .from("orders")
+          .select("*, order_items(*)")
+          .eq("invoice_no", done.orderId)
+          .maybeSingle();
+        if (billErr || !bill) throw new Error(billErr?.message ?? "Saved. Refresh to see the bill.");
+        updatedRow = bill;
       } else {
         const totals = getOrderTotals(o);
         const originalDeposit = Number(o.deposit_amount ?? o.amount_paid ?? 0);
@@ -245,7 +272,7 @@ export default function AdminAdvanceOrdersPage() {
 
       // Patch the single row in state — no full refetch needed
       setAdvanceOrders((prev) =>
-        prev.map((x) => (x.id === updatedRow.id ? (normalizeOrder(updatedRow) as any) : x))
+        prev.map((x) => (x.id === o.id ? (normalizeOrder(updatedRow) as any) : x))
       );
       // NOTE: router.refresh() intentionally removed — it wipes client state
       // (completionPopup, showInvoice) before they can render. The row is already
@@ -283,7 +310,7 @@ export default function AdminAdvanceOrdersPage() {
         const idMatch =
           (a.id || "").toLowerCase().includes(q) ||
           (a.invoice_no || (a as any).invoiceNo || "").toLowerCase().includes(q);
-        const nameMatch = (a.customer_name || "").toLowerCase().includes(q);
+        const nameMatch = saleCustomerName(a.customer_name).toLowerCase().includes(q);
         const phoneMatch = (a.phone || a.customer_phone || "").toLowerCase().includes(q);
         return idMatch || nameMatch || phoneMatch;
       }
@@ -317,7 +344,7 @@ export default function AdminAdvanceOrdersPage() {
 
   // ─── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="min-h-screen bg-white text-[#111111] font-sans p-4 sm:p-8">
+    <div className="min-h-dvh bg-white text-[#111111] font-sans p-4 sm:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-[#2F6FED]/20 shadow-xs">
@@ -362,7 +389,7 @@ export default function AdminAdvanceOrdersPage() {
             </Link>
             <Link
               href="/admin/analytics"
-              className="px-3.5 py-2 bg-[#1D4ED8] hover:bg-[#2F6FED] text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
+              className="px-3.5 py-2 bg-[#002A9A] hover:bg-[#2F6FED] text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
             >
               Analytics
             </Link>
@@ -387,7 +414,7 @@ export default function AdminAdvanceOrdersPage() {
                   <p className="text-2xl font-black text-rose-600 mt-1 font-mono">
                     ₹{formatINR(outstandingBalance)}
                   </p>
-                  <p className="text-[10px] text-gray-400 mt-0.5">
+                  <p className="text-[10px] text-gray-500 mt-0.5">
                     {countPending + countReady} pending / ready orders awaiting balance
                   </p>
                 </div>
@@ -404,7 +431,7 @@ export default function AdminAdvanceOrdersPage() {
                   <p className="text-2xl font-black text-blue-600 mt-1">
                     {countReady}
                   </p>
-                  <p className="text-[10px] text-gray-400 mt-0.5">
+                  <p className="text-[10px] text-gray-500 mt-0.5">
                     Orders prepared &amp; awaiting pickup
                   </p>
                 </div>
@@ -421,7 +448,7 @@ export default function AdminAdvanceOrdersPage() {
                   <p className="text-2xl font-black text-emerald-600 mt-1">
                     {countCompleted}
                   </p>
-                  <p className="text-[10px] text-gray-400 mt-0.5">
+                  <p className="text-[10px] text-gray-500 mt-0.5">
                     Flows into Order History &amp; Analytics
                   </p>
                 </div>
@@ -436,7 +463,7 @@ export default function AdminAdvanceOrdersPage() {
         {/* Filter and Search Bar */}
         <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[200px] w-full md:w-80">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 shrink-0 pointer-events-none" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 shrink-0 pointer-events-none" />
             <input
               type="text"
               placeholder="Search by ID, customer name, or phone..."
@@ -494,7 +521,7 @@ export default function AdminAdvanceOrdersPage() {
                         <p className="text-xs text-gray-500 max-w-sm">{fetchError}</p>
                         <button
                           onClick={() => loadData()}
-                          className="px-4 py-2 bg-[#1D4ED8] text-white text-xs font-bold rounded-xl hover:bg-[#2F6FED] transition-colors cursor-pointer"
+                          className="px-4 py-2 bg-[#002A9A] text-white text-xs font-bold rounded-xl hover:bg-[#2F6FED] transition-colors cursor-pointer"
                         >
                           Retry
                         </button>
@@ -520,10 +547,10 @@ export default function AdminAdvanceOrdersPage() {
                         </td>
                         <td className="px-4 py-3">
                           <div className="font-semibold text-gray-900">
-                            {a.customer_name || "Counter Customer"}
+                            {saleCustomerName(a.customer_name)}
                           </div>
                           {(a.phone || a.customer_phone) && (
-                            <div className="text-[11px] font-mono text-gray-400">
+                            <div className="text-[11px] font-mono text-gray-500">
                               {a.phone || a.customer_phone}
                             </div>
                           )}
@@ -572,7 +599,7 @@ export default function AdminAdvanceOrdersPage() {
                             )}
                             <Link
                               href={`/advance/${(a as any).invoiceNo || a.invoice_no || a.id}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#E6EEFD] hover:bg-[#F1E2B0] text-shop text-xs font-bold rounded-lg transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#E6EEFD] hover:bg-[#D6E6FA] text-shop text-xs font-bold rounded-lg transition-colors"
                             >
                               <FileText className="w-3.5 h-3.5" /> Receipt
                             </Link>
@@ -600,9 +627,9 @@ export default function AdminAdvanceOrdersPage() {
             <div className="text-center">
               <p className="text-base font-black text-gray-900">Order Completed!</p>
               <p className="text-xs text-gray-500 mt-1">
-                {completionPopup.order?.customer_name || "Customer"} — ₹{Number(completionPopup.paid).toLocaleString("en-IN", { minimumFractionDigits: 2 })} collected
+                {saleCustomerName(completionPopup.order?.customer_name)} — ₹{Number(completionPopup.paid).toLocaleString("en-IN", { minimumFractionDigits: 2 })} collected
               </p>
-              <p className="text-[10px] text-gray-400 mt-0.5 font-mono">
+              <p className="text-[10px] text-gray-500 mt-0.5 font-mono">
                 {completionPopup.order?.invoice_no || completionPopup.order?.invoiceNo || completionPopup.order?.id}
               </p>
             </div>
@@ -613,7 +640,7 @@ export default function AdminAdvanceOrdersPage() {
                   setShowInvoice(true);
                   setInvoiceOrder(completionPopup.order);
                 }}
-                className="flex-1 px-4 py-2 bg-[#1D4ED8] hover:bg-[#2F6FED] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer"
+                className="flex-1 px-4 py-2 bg-[#002A9A] hover:bg-[#2F6FED] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer"
               >
                 View Invoice
               </button>

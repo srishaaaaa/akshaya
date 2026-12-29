@@ -102,14 +102,14 @@ export const CreateCustomSizeModal: React.FC<CreateCustomSizeModalProps> = ({
   return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-sm p-0 sm:p-4 overflow-hidden animate-in fade-in duration-150">
       <div className="absolute inset-0" onClick={onClose} />
-      <div className="relative z-10 bg-white rounded-none sm:rounded-2xl max-w-2xl w-full h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh] border-0 sm:border border-[#F3F4F6] shadow-2xl overflow-hidden flex flex-col">
+      <div className="relative z-10 bg-white rounded-none sm:rounded-2xl max-w-2xl w-full h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90dvh] border-0 sm:border border-[#F3F4F6] shadow-2xl overflow-hidden flex flex-col">
         {/* Header - fixed top */}
-        <div className="flex items-center justify-between px-4 py-3 sm:px-6 sm:py-3.5 border-b border-[#2F6FED]/30 bg-gradient-to-br from-[#EEF4FF] via-white to-[#DCE7FD] text-black shrink-0">
+        <div className="flex items-center justify-between px-4 py-3 sm:px-6 sm:py-3.5 border-b border-[#2F6FED]/30 bg-gradient-to-br from-[#E6EEFD] via-white to-[#DCE7FD] text-black shrink-0">
           <h3 className="text-xl font-black tracking-tight text-black">Create Custom Size</h3>
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-xl border border-black/10 bg-white flex items-center justify-center text-black hover:bg-[#1D4ED8] hover:text-white transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-xl border border-black/10 bg-white flex items-center justify-center text-black hover:bg-[#002A9A] hover:text-white transition-colors cursor-pointer"
           >
             <X size={16} />
           </button>
@@ -311,7 +311,7 @@ export const CreateCustomSizeModal: React.FC<CreateCustomSizeModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 sm:px-6 py-2 rounded-xl bg-[#1D4ED8] border border-[#1D4ED8] text-white text-xs font-semibold uppercase tracking-[0.08em] hover:bg-[#1E3A8A] transition-all shadow-md cursor-pointer"
+              className="px-5 sm:px-6 py-2 rounded-xl bg-[#002A9A] border border-[#002A9A] text-white text-xs font-semibold uppercase tracking-[0.08em] hover:bg-[#001F73] transition-all shadow-md cursor-pointer"
             >
               Save Custom Size
             </button>

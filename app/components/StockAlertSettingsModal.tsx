@@ -53,7 +53,7 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
     <div className="flex items-center justify-between gap-4 rounded-xl border border-black/10 bg-white px-4 py-3">
       <div>
         <p className="text-xs font-black text-black">{title}</p>
-        <p className="text-[11px] font-medium text-black/50">{desc}</p>
+        <p className="text-[11px] font-medium text-black/65">{desc}</p>
       </div>
       <button
         type="button"
@@ -61,7 +61,7 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
         aria-checked={on}
         aria-label={title}
         onClick={() => set(!on)}
-        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${on ? "bg-[#1D4ED8]" : "bg-black/15"}`}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${on ? "bg-[#002A9A]" : "bg-black/15"}`}
       >
         <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${on ? "left-[22px]" : "left-0.5"}`} />
       </button>
@@ -74,13 +74,13 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
         className="w-full max-w-md overflow-hidden rounded-2xl border border-black/10 bg-white shadow-2xl animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-[#2F6FED]/30 bg-gradient-to-br from-[#EEF4FF] via-white to-[#DCE7FD] px-5 py-4">
+        <div className="flex items-center justify-between gap-3 border-b border-[#2F6FED]/30 bg-gradient-to-br from-[#E6EEFD] via-white to-[#DCE7FD] px-5 py-4">
           <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#DCE7FD] via-[#2F6FED] to-[#1D4ED8] text-black">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#D4E1FB] via-[#2F6FED] to-[#002A9A] text-black">
               <Bell className="w-5 h-5" />
             </span>
             <div>
-              <p className="text-[9px] font-black uppercase tracking-[0.3em] text-[#1D4ED8]">Inventory</p>
+              <p className="text-[9px] font-black uppercase tracking-[0.3em] text-[#002A9A]">Inventory</p>
               <h3 className="text-base font-black tracking-tight text-black">Stock Alert</h3>
             </div>
           </div>
@@ -88,7 +88,7 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#1D4ED8] hover:border-[#1D4ED8] hover:text-white transition-colors cursor-pointer"
+            className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#002A9A] hover:border-[#002A9A] hover:text-white transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -98,7 +98,7 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
           {toggle(alarm, setAlarm, "Low-stock alarm", "A pop-up when a product or size is at or below its alert limit.")}
           {toggle(sound, setSound, "Alarm sound", "Beeps every few seconds until someone acknowledges the alarm.")}
           <label className="block">
-            <span className="block text-[9px] font-black uppercase tracking-wider text-black mb-1.5">Default low-stock limit (Kg)</span>
+            <span className="block text-[9px] font-black uppercase tracking-wider text-black mb-1.5">Default low-stock limit (units)</span>
             <input
               type="number"
               min={0}
@@ -108,7 +108,7 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
               onChange={(e) => setLimit(e.target.value)}
               className="w-full sm:max-w-[10rem] bg-white border border-black/10 rounded-xl px-3 py-2.5 text-xs font-semibold text-black focus:outline-none focus:border-[#2F6FED]"
             />
-            <span className="mt-1.5 block text-[11px] font-medium text-black/50">
+            <span className="mt-1.5 block text-[11px] font-medium text-black/65">
               Used for products and sizes without their own alert.{" "}
               {limitOk && limitNum > 0 ? `They alert at ${limitNum} or fewer.` : "0 means they alert only when out of stock."}
             </span>
@@ -125,7 +125,7 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
           )}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-black/10 bg-[#F7F9FE] px-5 py-3.5">
+        <div className="flex justify-end gap-2 border-t border-black/10 bg-[#F3F7FF] px-5 py-3.5">
           <button
             type="button"
             onClick={onClose}
@@ -137,7 +137,7 @@ export default function StockAlertSettingsModal({ onClose }: { onClose: () => vo
             type="button"
             onClick={() => void save()}
             disabled={saving}
-            className="rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] disabled:opacity-60 px-5 py-2.5 text-[11px] font-black uppercase tracking-wider text-white transition-colors cursor-pointer"
+            className="rounded-xl bg-[#002A9A] hover:bg-[#001F73] disabled:opacity-60 px-5 py-2.5 text-[11px] font-black uppercase tracking-wider text-white transition-colors cursor-pointer"
           >
             {saving ? "Saving…" : "Save"}
           </button>

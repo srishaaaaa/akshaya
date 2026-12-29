@@ -149,7 +149,7 @@ export default function ExpenseCategoryManager({ open, categories, usage, saving
 
   return (
     <div className="fixed inset-0 z-[500] flex items-center justify-center p-3 bg-black/55 backdrop-blur-sm">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 pt-5 pb-4 border-b border-black/10 flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -158,10 +158,10 @@ export default function ExpenseCategoryManager({ open, categories, usage, saving
             </div>
             <div>
               <h3 className="text-lg font-black text-black tracking-tight leading-tight">Manage Categories</h3>
-              <p className="text-[11px] font-semibold text-black/55 mt-0.5">Add, rename or remove expense categories</p>
+              <p className="text-[11px] font-semibold text-black/65 mt-0.5">Add, rename or remove expense categories</p>
             </div>
           </div>
-          <button onClick={onClose} className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#1D4ED8] hover:border-[#1D4ED8] hover:text-white transition-colors cursor-pointer" aria-label="Close">
+          <button onClick={onClose} className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#002A9A] hover:border-[#002A9A] hover:text-white transition-colors cursor-pointer" aria-label="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -174,12 +174,12 @@ export default function ExpenseCategoryManager({ open, categories, usage, saving
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && add()}
               placeholder="New category name, e.g. Festival decorations"
-              className="flex-1 bg-[#FAFAFA] border border-black/10 focus:border-[#2F6FED] rounded-xl px-3.5 py-2.5 text-sm font-semibold focus:outline-none"
+              className="min-w-0 flex-1 bg-[#FAFAFA] border border-black/10 focus:border-[#2F6FED] rounded-xl px-3.5 py-2.5 text-sm font-semibold focus:outline-none"
             />
             <button
               onClick={add}
               disabled={!newName.trim()}
-              className="px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] disabled:opacity-40 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer"
+              className="shrink-0 px-4 rounded-xl bg-[#002A9A] hover:bg-[#001F73] disabled:opacity-40 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> Add
             </button>
@@ -194,7 +194,7 @@ export default function ExpenseCategoryManager({ open, categories, usage, saving
         {/* List */}
         <div className="px-5 py-4 overflow-y-auto flex-1 space-y-2">
           {rows.length === 0 && (
-            <div className="text-center text-sm font-semibold text-black/50 py-8">No categories yet. Add one above.</div>
+            <div className="text-center text-sm font-semibold text-black/65 py-8">No categories yet. Add one above.</div>
           )}
           {rows.map((r, i) => {
             const u = used(r);
@@ -214,12 +214,12 @@ export default function ExpenseCategoryManager({ open, categories, usage, saving
                           if (e.key === "Enter") commitRename(r);
                           if (e.key === "Escape") setEditingId(null);
                         }}
-                        className="w-full bg-[#FAFAFA] border border-[#1D4ED8] rounded-lg px-2.5 py-1.5 text-sm font-bold focus:outline-none"
+                        className="w-full bg-[#FAFAFA] border border-[#002A9A] rounded-lg px-2.5 py-1.5 text-sm font-bold focus:outline-none"
                       />
                     ) : (
                       <>
                         <div className="text-sm font-black text-black truncate">{r.name}</div>
-                        <div className="text-[11px] font-semibold text-black/50 truncate">
+                        <div className="text-[11px] font-semibold text-black/65 truncate">
                           {u.count > 0 ? `${u.count} expense${u.count === 1 ? "" : "s"} · ${inr(u.total)}` : r.original ? "No expenses yet" : "New category"}
                           {renamed && <span className="text-shop"> · was “{r.original}”</span>}
                         </div>
@@ -287,18 +287,18 @@ export default function ExpenseCategoryManager({ open, categories, usage, saving
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-4 border-t border-black/10 bg-[#FAFAFA] flex items-center justify-between gap-3">
-          <button onClick={resetDefaults} className="text-[11px] font-bold text-black/60 hover:text-black flex items-center gap-1.5 cursor-pointer">
+        <div className="px-5 py-4 border-t border-black/10 bg-[#FAFAFA] flex items-center justify-between gap-3 max-sm:px-4 max-sm:gap-2">
+          <button onClick={resetDefaults} className="text-[11px] font-bold text-black/70 hover:text-black flex items-center gap-1.5 cursor-pointer">
             <RotateCcw className="w-3.5 h-3.5" /> Reset to standard list
           </button>
           <div className="flex gap-2">
-            <button onClick={onClose} className="px-4 py-2.5 rounded-xl border border-black/15 text-xs font-bold hover:bg-black/5 cursor-pointer">
+            <button onClick={onClose} className="px-4 max-sm:px-3 py-2.5 rounded-xl border border-black/15 text-xs font-bold hover:bg-black/5 cursor-pointer">
               Cancel
             </button>
             <button
               onClick={save}
               disabled={!dirty || saving}
-              className="px-5 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] disabled:opacity-40 text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+              className="px-5 max-sm:px-3 whitespace-nowrap max-sm:tracking-normal py-2.5 rounded-xl bg-[#002A9A] hover:bg-[#001F73] disabled:opacity-40 text-white text-xs font-black uppercase tracking-wider cursor-pointer"
             >
               {saving ? "Saving…" : "Save Changes"}
             </button>

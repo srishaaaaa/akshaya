@@ -3,8 +3,10 @@
 
 import { ORDER_STATUS } from './orderStatus';
 import { isUuid } from './ids';
+import { saleCustomerName } from './customerName';
 
 import { getOrderTotals } from './orderTotals';
+import { lineTaxFields, normalizeSaleType } from './gst';
 import { whatsappNumber, whatsappUrl } from './whatsapp';
 
 export function normalizeOrder(r: any) {
@@ -15,7 +17,8 @@ export function normalizeOrder(r: any) {
   const paid = totals.paid;
   const balance = totals.balance;
 
-  const customerName = (r.customer_name ?? r.customerName ?? r.name ?? r.customers?.name ?? '').trim() || 'Counter Customer';
+  const rawName = r.customer_name ?? r.customerName ?? r.name ?? r.customers?.name;
+  const customerName = saleCustomerName(rawName);
   const customerPhone = (r.phone ?? r.customer_phone ?? r.customerPhone ?? r.customers?.phone ?? '').trim();
   const customerAddress = (r.address ?? r.customer_address ?? r.customerAddress ?? r.customers?.address ?? '').trim();
   const rawDate = r.created_at || r.bill_date || r.createdAt || r.date || new Date().toISOString();
@@ -59,15 +62,21 @@ export function normalizeOrder(r: any) {
     snapshot_price: Number(it.snapshot_price ?? it.price ?? it.base_price ?? it.line_total ?? 0),
     quantity: Number(it.quantity ?? it.qty ?? 1),
     qty: Number(it.quantity ?? it.qty ?? 1),
+    unit: it.unit ?? null,
+    sell_type: it.sell_type ?? null,
+    stock_item_id: it.stock_item_id ?? null,
+    price_tier_id: it.price_tier_id ?? null,
+    tier_qty_base: it.tier_qty_base != null ? Number(it.tier_qty_base) : null,
+    // A quotation shows each item's description; invoices keep their own layout.
+    ...(status === 'QUOTATION' ? { description: it.description || null } : {}),
+    image_url: typeof it.image_url === 'string' && it.image_url ? it.image_url : null, ...lineTaxFields(it),
   }));
 
   const rawId = r.id ? String(r.id) : '';
-  let rawInvoiceNo = String(r.invoice_no || r.invoiceNo || r.deposit_id || r.depositId || '');
-  if (status === 'COMPLETED' || status === 'PAID') {
-    if (rawInvoiceNo && rawInvoiceNo.startsWith('DEP-')) {
-      rawInvoiceNo = rawInvoiceNo.replace(/^DEP-/i, r.sale_channel === 'wholesale' ? 'WS-' : 'INV-');
-    }
-  }
+  // An older advance (DEP reference) got its real invoice number at settlement; show that one if we have it.
+  const ownNo = String(r.invoice_no || r.invoiceNo || r.deposit_id || r.depositId || '');
+  const settledNo = status === 'COMPLETED' && /^DEP-/i.test(ownNo || rawId) ? String(r.finalized_order_id || '') : '';
+  const rawInvoiceNo = settledNo || ownNo;
   const id = isUuid(rawId) ? rawId : (isUuid(r.order_id) ? String(r.order_id) : rawId);
   const invoiceNo = rawInvoiceNo || (isUuid(rawId) ? '' : rawId);
 

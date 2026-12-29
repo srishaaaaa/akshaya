@@ -87,10 +87,10 @@ export const BarcodeSettingsDrawer: React.FC<BarcodeSettingsDrawerProps> = ({
   const sectionTitle = (n: string, title: string, hint?: string) => (
     <div className="mb-2.5 flex items-center justify-between">
       <span className="flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.14em] text-black">
-        <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[#2F6FED]/15 text-[9px] text-[#1E3A8A]">{n}</span>
+        <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[#2F6FED]/15 text-[9px] text-[#001F73]">{n}</span>
         {title}
       </span>
-      {hint && <span className="text-[9px] font-bold uppercase tracking-wider text-black/35">{hint}</span>}
+      {hint && <span className="text-[9px] font-bold uppercase tracking-wider text-black/65">{hint}</span>}
     </div>
   )
 
@@ -108,13 +108,13 @@ export const BarcodeSettingsDrawer: React.FC<BarcodeSettingsDrawerProps> = ({
           <div className="absolute inset-0" onClick={onClose} />
           <div className="relative z-10 w-full max-w-sm bg-white h-[100dvh] max-h-[100dvh] shadow-2xl flex flex-col border-l border-[#2F6FED]/30 animate-in slide-in-from-right duration-200">
             {/* Header */}
-            <div className="relative flex items-center justify-between overflow-hidden px-5 py-4 border-b border-[#2F6FED]/30 bg-gradient-to-br from-[#EEF4FF] via-white to-[#DCE7FD] shrink-0">
+            <div className="relative flex items-center justify-between overflow-hidden px-5 py-4 border-b border-[#2F6FED]/30 bg-gradient-to-br from-[#E6EEFD] via-white to-[#DCE7FD] shrink-0">
               <div className="flex items-center gap-3">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#DCE7FD] via-[#2F6FED] to-[#1D4ED8] text-black shadow-md shadow-[#2F6FED]/20">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#D4E1FB] via-[#2F6FED] to-[#002A9A] text-black shadow-md shadow-[#2F6FED]/20">
                   <Settings2 size={18} />
                 </span>
                 <div>
-                  <p className="text-[9px] font-black uppercase tracking-[0.3em] text-[#1D4ED8]">Label Studio</p>
+                  <p className="text-[9px] font-black uppercase tracking-[0.3em] text-[#002A9A]">Label Studio</p>
                   <h3 className="text-lg font-black leading-tight tracking-tight text-black">Barcode Settings</h3>
                 </div>
               </div>
@@ -122,14 +122,14 @@ export const BarcodeSettingsDrawer: React.FC<BarcodeSettingsDrawerProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label="Close"
-                className="w-9 h-9 rounded-xl border border-black/10 bg-white flex items-center justify-center text-black hover:bg-[#1D4ED8] hover:text-white transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-xl border border-black/10 bg-white flex items-center justify-center text-black hover:bg-[#002A9A] hover:text-white transition-colors cursor-pointer"
               >
                 <X size={16} />
               </button>
             </div>
 
             {/* Drawer Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-6 bg-[#F7F9FE]">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-6 bg-[#F3F7FF]">
               {/* Printer */}
               <div>
                 {sectionTitle('1', 'Printer', 'Pick one')}
@@ -145,18 +145,18 @@ export const BarcodeSettingsDrawer: React.FC<BarcodeSettingsDrawerProps> = ({
                         type="button"
                         onClick={() => handlePrinterChange(key)}
                         className={`relative flex flex-col items-start gap-2 rounded-2xl border p-3 text-left transition-all cursor-pointer ${
-                          on ? 'border-[#2F6FED] bg-[#EEF4FF] shadow-sm ring-2 ring-[#2F6FED]/25' : 'border-black/10 bg-white hover:border-[#2F6FED]/60'
+                          on ? 'border-[#2F6FED] bg-[#E6EEFD] shadow-sm ring-2 ring-[#2F6FED]/25' : 'border-black/10 bg-white hover:border-[#2F6FED]/60'
                         }`}
                       >
-                        <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${on ? 'bg-[#1D4ED8] text-white' : 'bg-black/5 text-black/60'}`}>
+                        <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${on ? 'bg-[#002A9A] text-white' : 'bg-black/5 text-black/70'}`}>
                           <Icon size={15} />
                         </span>
                         <span>
                           <span className="block text-[11px] font-black text-black">{label}</span>
-                          <span className="block text-[10px] font-semibold text-black/45">{sub}</span>
+                          <span className="block text-[10px] font-semibold text-black/65">{sub}</span>
                         </span>
                         {on && (
-                          <span className="absolute right-2.5 top-2.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#1D4ED8] text-white">
+                          <span className="absolute right-2.5 top-2.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#002A9A] text-white">
                             <Check size={10} strokeWidth={3} />
                           </span>
                         )}
@@ -177,22 +177,22 @@ export const BarcodeSettingsDrawer: React.FC<BarcodeSettingsDrawerProps> = ({
                         key={size.id}
                         onClick={() => handleSizeChange(size.id)}
                         className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-all cursor-pointer ${
-                          on ? 'border-[#2F6FED] bg-[#EEF4FF] shadow-sm' : 'border-black/10 bg-white hover:border-[#2F6FED]/60'
+                          on ? 'border-[#2F6FED] bg-[#E6EEFD] shadow-sm' : 'border-black/10 bg-white hover:border-[#2F6FED]/60'
                         }`}
                       >
                         <span className="flex min-w-0 items-center gap-2.5">
-                          <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${on ? 'border-[#1D4ED8]' : 'border-black/20'}`}>
-                            {on && <span className="h-2 w-2 rounded-full bg-[#1D4ED8]" />}
+                          <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${on ? 'border-[#002A9A]' : 'border-black/20'}`}>
+                            {on && <span className="h-2 w-2 rounded-full bg-[#002A9A]" />}
                           </span>
                           <span className={`truncate text-[11px] ${on ? 'font-black text-black' : 'font-semibold text-black/75'}`}>{size.name}</span>
                         </span>
                         <span className="flex shrink-0 items-center gap-1.5">
-                          <span className="rounded-md bg-black/5 px-1.5 py-0.5 font-mono text-[9px] font-bold text-black/55">
+                          <span className="rounded-md bg-black/5 px-1.5 py-0.5 font-mono text-[9px] font-bold text-black/65">
                             {size.widthMm}×{size.heightMm}
                           </span>
                           {size.isCustom && (
                             <>
-                              <span className="rounded-md bg-[#2F6FED]/20 px-1.5 py-0.5 text-[8px] font-black uppercase tracking-wider text-[#1E3A8A]">
+                              <span className="rounded-md bg-[#2F6FED]/20 px-1.5 py-0.5 text-[8px] font-black uppercase tracking-wider text-[#001F73]">
                                 Custom
                               </span>
                               <button
@@ -215,9 +215,9 @@ export const BarcodeSettingsDrawer: React.FC<BarcodeSettingsDrawerProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowCustomModal(true)}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#2F6FED]/70 bg-white py-2.5 text-[10px] font-black uppercase tracking-wider text-[#1E3A8A] hover:bg-[#EEF4FF] transition-colors cursor-pointer"
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#2F6FED]/70 bg-white py-2.5 text-[10px] font-black uppercase tracking-wider text-[#001F73] hover:bg-[#E6EEFD] transition-colors cursor-pointer"
                   >
-                    <Plus size={13} /> Create Custom Size <Info size={12} className="text-[#1D4ED8]/70" />
+                    <Plus size={13} /> Create Custom Size <Info size={12} className="text-[#002A9A]/70" />
                   </button>
                 </div>
               </div>
@@ -233,13 +233,13 @@ export const BarcodeSettingsDrawer: React.FC<BarcodeSettingsDrawerProps> = ({
                         key={t.key}
                         type="button"
                         onClick={() => handleFieldToggle(t.key)}
-                        className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-[#F7F9FE] transition-colors cursor-pointer"
+                        className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-[#F3F7FF] transition-colors cursor-pointer"
                       >
                         <span className="min-w-0">
                           <span className="block text-[11px] font-black text-black">{t.label}</span>
-                          <span className="block truncate text-[10px] font-semibold text-black/45">{t.sub}</span>
+                          <span className="block truncate text-[10px] font-semibold text-black/65">{t.sub}</span>
                         </span>
-                        <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? 'bg-[#1D4ED8]' : 'bg-black/15'}`}>
+                        <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? 'bg-[#002A9A]' : 'bg-black/15'}`}>
                           <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
                         </span>
                       </button>
@@ -254,7 +254,7 @@ export const BarcodeSettingsDrawer: React.FC<BarcodeSettingsDrawerProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-full py-3 rounded-xl bg-gradient-to-r from-[#1D4ED8] via-[#2F6FED] to-[#1D4ED8] text-black font-black text-[11px] uppercase tracking-wider hover:brightness-110 transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md shadow-[#2F6FED]/30"
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-[#002A9A] via-[#2F6FED] to-[#002A9A] text-black font-black text-[11px] uppercase tracking-wider hover:brightness-110 transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md shadow-[#2F6FED]/30"
               >
                 <Check size={14} /> Done
               </button>

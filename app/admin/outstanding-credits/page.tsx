@@ -1,5 +1,6 @@
 "use client";
 
+import { realCustomerName, saleCustomerName } from "@/lib/customerName";
 import DateParts from "@/app/components/DateParts";
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Link from "next/link";
@@ -27,9 +28,11 @@ import PrintSettingsModal from "@/app/components/PrintSettingsModal";
 import { ORDER_STATUS, CREDIT_STATUS, STATUS } from "@/lib/orderStatus";
 import { formatINR } from "@/lib/money";
 import { normalizeOrder, waLink, formatDDMMYYYY } from "@/lib/normalizeOrder";
+import { metaToOrderFields } from "@/lib/orderMeta";
 import { isUuid } from "@/lib/ids";
+import { recordCreditPayment, removeOrder } from "@/app/pos/actions";
 import { toast } from "@/lib/toast";
-import { completeOrder, type SettlementPayment } from "@/lib/completeOrder";
+import { type SettlementPayment } from "@/lib/completeOrder";
 import CreditDueNotifier from "@/app/components/CreditDueNotifier";
 import SettlePaymentModal from "@/app/components/SettlePaymentModal";
 import SettledBillPopup from "@/app/components/SettledBillPopup";
@@ -166,9 +169,11 @@ export default function AdminOutstandingCreditsPage() {
 
     setSavingId(row.id);
     try {
-      const updated = await completeOrder(supabase, row, payment);
+      const { order: updated, error } = await recordCreditPayment(row.id, payment);
+      if (error || !updated) throw new Error(error || "The payment could not be saved.");
+      const paidInFull = String(updated.status || "").toUpperCase() === "COMPLETED";
       try {
-        setSettledBill(normalizeOrder({ ...row, ...updated, items: (row as any).items, order_items: (row as any).items }));
+        if (paidInFull) setSettledBill(normalizeOrder({ ...row, ...updated, ...metaToOrderFields(updated).fields, items: (row as any).items, order_items: (row as any).items }));
       } catch {}
 
       // row moves OUTSTANDING -> HISTORY in state without full page reload
@@ -176,7 +181,7 @@ export default function AdminOutstandingCreditsPage() {
         prev.map((r) => (r.id === updated.id ? (normalizeOrder(updated) as any) : r))
       );
       router.refresh();
-      toast.success('Marked as paid');
+      toast.success(paidInFull ? 'Marked as paid' : `Payment saved. Balance due ₹${formatINR(Number(updated.balance_due) || 0)}`);
     } catch (e: any) {
       toast.error(e?.message || String(e));
     } finally {
@@ -228,18 +233,10 @@ export default function AdminOutstandingCreditsPage() {
     }
     if (!window.confirm("Are you sure you want to delete this credit invoice? This cannot be undone.")) return;
     try {
-      // 1. Delete child rows first
-      await supabase.from("order_items").delete().eq("order_id", orderId);
-
-      // 2. Delete parent order row
-      const { data, error } = await supabase
-        .from("orders")
-        .delete()
-        .eq("id", orderId)
-        .select("id");
-
-      if (error || !data || data.length === 0) {
-        toast.error(error?.message ?? "Delete blocked (0 rows affected, check RLS DELETE policy)");
+      // Same server-checked delete as the POS: admin only, and the bill's stock is put back.
+      const res = await removeOrder(orderId);
+      if (res?.error) {
+        toast.error(res.error);
         return;
       }
 
@@ -253,7 +250,7 @@ export default function AdminOutstandingCreditsPage() {
 
   // Handle WhatsApp Reminder
   const handleWhatsAppShare = (ord: any) => {
-    const custName = ord.customerName || ord.customer_name || "Valued Customer";
+    const custName = realCustomerName(ord.customerName || ord.customer_name) || "Valued Customer";
     const invNo = ord.invoiceNo || ord.invoice_no || ord.id;
     const totals = calculateOrderTotals(ord);
     const balanceFormatted = formatINR(totals.balance);
@@ -302,7 +299,7 @@ export default function AdminOutstandingCreditsPage() {
     const q = searchQuery.toLowerCase().trim();
     return activeList.filter((o) => {
       const idMatch = (o.invoice_no || o.id || "").toLowerCase().includes(q);
-      const nameMatch = (o.customer_name || "").toLowerCase().includes(q);
+      const nameMatch = saleCustomerName(o.customer_name).toLowerCase().includes(q);
       const phoneMatch = (o.customer_phone || o.phone || "").toLowerCase().includes(q);
       return idMatch || nameMatch || phoneMatch;
     });
@@ -349,11 +346,11 @@ export default function AdminOutstandingCreditsPage() {
   }, [creditOrders]);
 
   return (
-    <div className="min-h-screen bg-white text-[#111111] font-sans p-4 sm:p-8 print:hidden">
+    <div className="min-h-dvh bg-white text-[#111111] font-sans p-4 sm:p-8 print:hidden">
       <CreditDueNotifier />
       <SettlePaymentModal
         open={Boolean(pendingSettle)}
-        title={`Settle #${pendingSettle?.invoiceNo || pendingSettle?.invoice_no || ""} · ${pendingSettle?.customer_name || ""}`}
+        title={`Settle #${pendingSettle?.invoiceNo || pendingSettle?.invoice_no || ""} · ${saleCustomerName(pendingSettle?.customer_name)}`}
         balance={pendingSettle ? calculateOrderTotals(pendingSettle).balance : 0}
         order={pendingSettle}
         busy={Boolean(savingId)}
@@ -398,13 +395,13 @@ export default function AdminOutstandingCreditsPage() {
             </button>
             <Link
               href="/admin/orders"
-              className="px-3.5 py-2 bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
+              className="px-3.5 py-2 bg-[#002A9A] hover:bg-[#001F73] text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
             >
               Order History
             </Link>
             <Link
               href="/admin/analytics"
-              className="px-3.5 py-2 bg-[#1D4ED8] hover:bg-[#2F6FED] text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
+              className="px-3.5 py-2 bg-[#002A9A] hover:bg-[#2F6FED] text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
             >
               Analytics
             </Link>
@@ -428,7 +425,7 @@ export default function AdminOutstandingCreditsPage() {
               <p className="text-xl font-black text-emerald-600 mt-1 font-mono">
                 ₹{formatINR(totalReceived)}
               </p>
-              <p className="text-[10px] text-gray-400 mt-0.5">
+              <p className="text-[10px] text-gray-500 mt-0.5">
                 Settled &amp; partial receipts
               </p>
             </div>
@@ -446,7 +443,7 @@ export default function AdminOutstandingCreditsPage() {
               <p className="text-xl font-black text-rose-600 mt-1 font-mono">
                 ₹{formatINR(neededToReceive)}
               </p>
-              <p className="text-[10px] text-gray-400 mt-0.5">
+              <p className="text-[10px] text-gray-500 mt-0.5">
                 Active outstanding dues
               </p>
             </div>
@@ -464,7 +461,7 @@ export default function AdminOutstandingCreditsPage() {
               <p className="text-xl font-black text-gray-900 mt-1 font-mono">
                 ₹{formatINR(totalCreditBilled)}
               </p>
-              <p className="text-[10px] text-gray-400 mt-0.5">
+              <p className="text-[10px] text-gray-500 mt-0.5">
                 Lifetime credit sales volume
               </p>
             </div>
@@ -482,7 +479,7 @@ export default function AdminOutstandingCreditsPage() {
               <p className="text-xl font-black text-amber-600 mt-1 font-mono">
                 ₹{formatINR(overdueAmount)}
               </p>
-              <p className="text-[10px] text-gray-400 mt-0.5">
+              <p className="text-[10px] text-gray-500 mt-0.5">
                 Due date expired
               </p>
             </div>
@@ -539,7 +536,7 @@ export default function AdminOutstandingCreditsPage() {
 
           {/* Search Input */}
           <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 shrink-0 pointer-events-none" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 shrink-0 pointer-events-none" />
             <input
               type="text"
               placeholder="Search invoice, name, phone..."
@@ -568,7 +565,7 @@ export default function AdminOutstandingCreditsPage() {
               <tbody className="divide-y divide-gray-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={7} className="p-12 text-center text-xs font-semibold text-gray-400">
+                    <td colSpan={7} className="p-12 text-center text-xs font-semibold text-gray-500">
                       Loading credit orders from database...
                     </td>
                   </tr>
@@ -588,7 +585,7 @@ export default function AdminOutstandingCreditsPage() {
                   </tr>
                 ) : (
                   displayOrders.map((ord) => {
-                    const custName = ord.customer_name || "Counter Customer";
+                    const custName = saleCustomerName(ord.customer_name);
                     const custPhone = ord.customer_phone || ord.phone || "";
                     const totals = calculateOrderTotals(ord);
                     const isCompleted =
@@ -611,7 +608,7 @@ export default function AdminOutstandingCreditsPage() {
                           {custPhone ? (
                             <div className="text-[11px] font-mono text-gray-500 mt-0.5">{custPhone}</div>
                           ) : (
-                            <div className="text-[11px] text-gray-400 italic mt-0.5">—</div>
+                            <div className="text-[11px] text-gray-500 italic mt-0.5">—</div>
                           )}
                         </td>
                         <td className="px-4 py-3">

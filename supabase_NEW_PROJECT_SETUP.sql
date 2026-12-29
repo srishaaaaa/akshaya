@@ -16,6 +16,15 @@
 --   E. Live-update (realtime) for attendance and work allocation
 --   F. Indexes
 --   G. Starter data: shop profile, course categories, expense categories, course catalogue
+--   H-J. Birthdays, UPI payments, measurements, settings
+--   K. Loose + packaged inventory: selling options, stock movements, packing runs and the
+--      all-or-nothing sale / stock functions (same as
+--      supabase_migrations/2026-12-11_loose_packaged_inventory.sql)
+--   L. Fixed loose prices (a price for each set quantity) and loose product tracking
+--      (same as supabase_migrations/2026-12-13_fixed_loose_pricing_tracking.sql)
+--   M. A photo for each variant (same as supabase_migrations/2026-12-16_variant_images.sql)
+--   N. Quotations: QT numbers, quotation lines, save + convert-to-invoice functions
+--      (same as supabase_migrations/2026-12-18_quotations.sql)
 --
 -- Extra order details are stored inside orders.split_details (jsonb):
 --   { cash, gpay, gst_percentage, tax_mode, manual_discount, coupon_discount,
@@ -59,7 +68,7 @@ CREATE TABLE IF NOT EXISTS public.store_settings (
   address       TEXT,
   instagram_id  TEXT,
   logo_url      TEXT DEFAULT '/logo.png',
-  card_color    TEXT DEFAULT '#002A9A',
+  card_color    TEXT DEFAULT '#5A010B',
   updated_at    TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -274,7 +283,7 @@ CREATE TABLE IF NOT EXISTS public.order_items (
   product_id     TEXT,
   product_name   TEXT,
   name           TEXT,
-  quantity       INTEGER NOT NULL DEFAULT 1,
+  quantity       NUMERIC(14,3) NOT NULL DEFAULT 1,   -- decimal for loose lines (0.375 kg)
   unit           TEXT DEFAULT 'piece',
   base_price     NUMERIC(12,2) NOT NULL DEFAULT 0,
   line_total     NUMERIC(12,2) NOT NULL DEFAULT 0,
@@ -514,10 +523,7 @@ VALUES
    '#002A9A')
 ON CONFLICT (id) DO NOTHING;
 
--- G2. Categories
-INSERT INTO public.categories (name_en, sort_order) VALUES
-  ('Garlic', 10), ('Onion', 20)
-ON CONFLICT (name_en) DO NOTHING;
+-- G2. Categories: add your own from the app (Inventory).
 
 -- G3. Expense categories ("Stock Purchase" is id 1: the app falls back to id 1 when a name is missing)
 INSERT INTO public.expense_categories (name) VALUES
@@ -525,18 +531,7 @@ INSERT INTO public.expense_categories (name) VALUES
   ('Transport'), ('Marketing'), ('Repairs & Maintenance'), ('Taxes & Fees'), ('Miscellaneous')
 ON CONFLICT (name) DO NOTHING;
 
--- G4. Product catalogue (Akshaya Products price list, rates per kg).
---      Stock starts at 0: enter opening stock from Inventory.
-INSERT INTO public.products
-  (sku, name, category, price, offer_price, purchase_price, gst_percent, unit, unit_label,
-   stock_quantity, stock, low_stock_alert, item_type, description, show_in_billing, is_active)
-VALUES
-  ('AP-PG',  'Peeled Garlic',                       'Garlic', 160, 160, 0, 0, 'Kg', 'per kg', 0, 0, 5, 'product', 'Peeled garlic, per kg', true, true),
-  ('AP-LGC', 'Loose Garlic Clove (Splitted Garlic)', 'Garlic', 130, 130, 0, 0, 'Kg', 'per kg', 0, 0, 5, 'product', 'Loose / splitted garlic cloves, per kg', true, true),
-  ('AP-WG',  'Whole Garlic',                        'Garlic', 110, 110, 0, 0, 'Kg', 'per kg', 0, 0, 5, 'product', 'Whole garlic, per kg', true, true),
-  ('AP-PSO', 'Peeled Small Onion',                  'Onion',  140, 140, 0, 0, 'Kg', 'per kg', 0, 0, 5, 'product', 'Peeled small onion, per kg', true, true),
-  ('AP-WSO', 'Whole Small Onion',                   'Onion',  110, 110, 0, 0, 'Kg', 'per kg', 0, 0, 5, 'product', 'Whole small onion, per kg', true, true)
-ON CONFLICT (sku) DO NOTHING;
+-- G4. Product catalogue: add Akshaya Products products from the app (Inventory).
 
 -- Done. Quick check:  SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1;
 
@@ -595,14 +590,14 @@ ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS upi_message     TEXT;
 -- I. MEASUREMENTS (same as supabase_measurements_migration.sql)
 -- ----------------------------------------------------------------------------
 -- ============================================================
--- AKSHAYA PRODUCTS — MEASUREMENTS MODULE MIGRATION
+-- MEASUREMENTS MODULE MIGRATION
 -- Run once in the Supabase SQL Editor. Purely additive: it creates new
 -- tables and does not touch orders / advance_orders / billing tables.
 -- Safe to re-run. (Row Level Security is left at the Supabase default,
 -- matching the other tables the POS reads/writes with the anon key.)
 --
 -- One row per saved bill (invoice or advance order); `items` holds the
--- measurements of every billed line. Measurements are not used by Akshaya Products
+-- measurements of every billed line. Measurements are for the tailor only
 -- and are never printed on receipts / PDFs.
 -- ============================================================
 
@@ -658,61 +653,4256 @@ ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS staff_passcode_hash T
 
 
 -- ----------------------------------------------------------------------------
--- J. WHOLESALE POS, KG WEIGHTS, CUSTOMER RATES (same as supabase_wholesale_migration.sql)
+-- K. LOOSE + PACKAGED INVENTORY (same as supabase_migrations/2026-12-11_loose_packaged_inventory.sql)
 -- ----------------------------------------------------------------------------
+-- ============================================================================
+-- AKSHAYA PRODUCTS - LOOSE + PACKAGED INVENTORY
+-- 2026-12-11
+--
+-- Run once in Supabase -> SQL Editor -> New query -> paste -> Run.
+-- Safe to run again. ADDITIVE ONLY: no table, column, product, order or stock
+-- log is dropped or deleted. Existing products are copied into the new
+-- "selling options" table; their old columns are left exactly as they were.
+--
+-- BEFORE RUNNING ON A DATABASE WITH REAL DATA: take a backup first
+--   (Supabase -> Database -> Backups, or Table Editor -> export products,
+--    orders, order_items, inventory_logs as CSV).
+--
+-- What it adds
+--   K1. product_stock_items  one row per selling option of a product
+--                            (Loose, or one package size such as 100 g Pack)
+--   K2. inventory_logs       extra columns so every movement records the option,
+--                            type, quantity + unit, before / after, reference,
+--                            user, notes, and a retry-safe key
+--   K3. stock_conversions    packing runs (loose -> packs), one row per run
+--   K4. order_items          decimal quantity (for 0.375 kg) + link to the option
+--   K5. orders.invoice_no    unique (only if there are no duplicates already)
+--   K6. Functions (all-or-nothing, row-locked, retry-safe):
+--         rnr_save_stock_items  add / edit a product's selling options (opening stock)
+--         rnr_record_sale       save a bill + its lines + take stock off, in ONE transaction
+--         rnr_adjust_stock      supplier receipt, customer / supplier return, damage, recount
+--         rnr_pack_stock        convert loose stock into packs
+--   K7. Copies existing products / size variants into product_stock_items
+--
+-- Units: weight is stored in milligrams, volume in millilitres, packs as whole
+-- numbers. Weight and volume are never converted into each other.
+-- ============================================================================
 
--- 1. Wholesale rate per product (blank = use the retail rate)
-ALTER TABLE public.products ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC(12,2);
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 2. Retail / Wholesale counter on every bill + the buyer's GST number
-ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS sale_channel TEXT NOT NULL DEFAULT 'retail';
-ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS party_gst_no TEXT;
-UPDATE public.orders SET sale_channel = 'wholesale' WHERE invoice_no ILIKE 'WS-%' AND sale_channel <> 'wholesale';
-CREATE INDEX IF NOT EXISTS orders_sale_channel_idx ON public.orders (sale_channel);
+-- ----------------------------------------------------------------------------
+-- K0. Unit helper: base units in one unit (mg for weight, ml for volume, 1 for counts)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_unit_factor(p_unit TEXT)
+RETURNS NUMERIC
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT CASE lower(p_unit)
+    WHEN 'mg' THEN 1
+    WHEN 'g'  THEN 1000
+    WHEN 'kg' THEN 1000000
+    WHEN 'ml' THEN 1
+    WHEN 'l'  THEN 1000
+    WHEN 'piece' THEN 1
+    WHEN 'packet' THEN 1
+    WHEN 'bottle' THEN 1
+    WHEN 'box' THEN 1
+    ELSE NULL
+  END::NUMERIC;
+$$;
 
--- 3. Weights in kg with grams (3 decimals) instead of whole numbers
-ALTER TABLE public.products       ALTER COLUMN stock_quantity TYPE NUMERIC(12,3);
-ALTER TABLE public.products       ALTER COLUMN stock          TYPE NUMERIC(12,3);
-ALTER TABLE public.order_items    ALTER COLUMN quantity       TYPE NUMERIC(12,3);
-ALTER TABLE public.inventory_logs ALTER COLUMN old_quantity   TYPE NUMERIC(12,3);
-ALTER TABLE public.inventory_logs ALTER COLUMN new_quantity   TYPE NUMERIC(12,3);
-ALTER TABLE public.inventory_logs ALTER COLUMN adjustment     TYPE NUMERIC(12,3);
-ALTER TABLE public.inventory      ALTER COLUMN quantity       TYPE NUMERIC(12,3);
+CREATE OR REPLACE FUNCTION public.rnr_unit_measure(p_unit TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT CASE
+    WHEN lower(p_unit) IN ('mg', 'g', 'kg') THEN 'WEIGHT'
+    WHEN lower(p_unit) IN ('ml', 'l') THEN 'VOLUME'
+    WHEN lower(p_unit) IN ('piece', 'packet', 'bottle', 'box') THEN 'COUNT'
+    ELSE NULL
+  END;
+$$;
 
--- 4. Customer-wise rates: a special rate for one customer on one product,
---    kept separately for the Retail and Wholesale counters.
-CREATE TABLE IF NOT EXISTS public.customer_rates (
-  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  sale_channel  TEXT NOT NULL DEFAULT 'retail',   -- 'retail' | 'wholesale'
-  phone         TEXT NOT NULL,                     -- last 10 digits
-  customer_name TEXT,
-  product_id    TEXT NOT NULL,
-  rate          NUMERIC(12,2) NOT NULL,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (sale_channel, phone, product_id)
+
+-- Readable quantity for messages: 475000 mg of a kg item -> "0.475 kg"; 3 packs -> "3 packs".
+CREATE OR REPLACE FUNCTION public.rnr_fmt_qty(p_qty NUMERIC, p_sell_type TEXT, p_unit TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT CASE
+    WHEN upper(p_sell_type) = 'LOOSE' AND public.rnr_unit_factor(p_unit) IS NOT NULL
+      THEN trim(to_char(p_qty / public.rnr_unit_factor(p_unit), 'FM999999990.###'))
+           || ' ' || CASE WHEN lower(p_unit) = 'l' THEN 'L' ELSE lower(p_unit) END
+    ELSE trim(to_char(p_qty, 'FM999999990')) || CASE WHEN p_qty = 1 THEN ' pack' ELSE ' packs' END
+  END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- K1. SELLING OPTIONS (sellable inventory variants of a parent product)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.product_stock_items (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id        UUID NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
+  sell_type         TEXT NOT NULL CHECK (sell_type IN ('LOOSE', 'PACKAGED')),
+  -- LOOSE: the unit it is priced / shown in (kg, g, L, ml...).
+  -- PACKAGED: the unit of the pack size (100 "g", 1 "l", 10 "piece").
+  unit              TEXT NOT NULL CHECK (unit IN ('mg', 'g', 'kg', 'ml', 'l', 'piece', 'packet', 'bottle', 'box')),
+  pack_size         NUMERIC(14,3),
+  pack_type         TEXT,                                   -- packet | bottle | box | jar | pouch | piece
+  label             TEXT,                                   -- optional display name ("Gift Box")
+  -- LOOSE: base units (mg for weight, ml for volume). PACKAGED: number of packs.
+  stock_qty         NUMERIC(18,3) NOT NULL DEFAULT 0 CHECK (stock_qty >= 0),
+  low_stock_qty     NUMERIC(18,3) NOT NULL DEFAULT 0 CHECK (low_stock_qty >= 0),
+  -- LOOSE: per `unit` (₹ per kg). PACKAGED: per pack.
+  cost_price        NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (cost_price >= 0),
+  selling_price     NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (selling_price >= 0),
+  barcode           TEXT,
+  show_in_billing   BOOLEAN NOT NULL DEFAULT true,
+  is_active         BOOLEAN NOT NULL DEFAULT true,
+  sort_order        INTEGER NOT NULL DEFAULT 0,
+  legacy_variant_id TEXT,                                   -- id inside products.variants it was copied from
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT psi_loose_has_no_barcode CHECK (sell_type <> 'LOOSE' OR barcode IS NULL),
+  CONSTRAINT psi_loose_by_weight_or_volume CHECK (sell_type <> 'LOOSE' OR unit IN ('mg', 'g', 'kg', 'ml', 'l')),
+  CONSTRAINT psi_pack_has_size CHECK (sell_type <> 'PACKAGED' OR (pack_size IS NOT NULL AND pack_size > 0)),
+  CONSTRAINT psi_pack_whole_numbers CHECK (sell_type <> 'PACKAGED' OR (stock_qty = trunc(stock_qty) AND low_stock_qty = trunc(low_stock_qty))),
+  CONSTRAINT psi_barcode_format CHECK (barcode IS NULL OR barcode ~ '^[A-Z0-9_-]{4,32}$')
 );
 
-GRANT ALL ON public.customer_rates TO anon, authenticated;
+-- One barcode identifies exactly one selling option.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_psi_barcode ON public.product_stock_items (upper(barcode)) WHERE barcode IS NOT NULL;
+-- At most one active Loose option per product.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_psi_one_loose ON public.product_stock_items (product_id) WHERE sell_type = 'LOOSE' AND is_active;
+CREATE INDEX IF NOT EXISTS idx_psi_product ON public.product_stock_items (product_id);
+
+DROP TRIGGER IF EXISTS trg_psi_updated_at ON public.product_stock_items;
+CREATE TRIGGER trg_psi_updated_at
+  BEFORE UPDATE ON public.product_stock_items
+  FOR EACH ROW EXECUTE FUNCTION public.refresh_updated_at_column();
+
+
+-- ----------------------------------------------------------------------------
+-- K3. PACKING RUNS (loose -> packs)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.stock_conversions (
+  id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id       UUID NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
+  loose_item_id    UUID NOT NULL REFERENCES public.product_stock_items(id) ON DELETE RESTRICT,
+  pack_item_id     UUID NOT NULL REFERENCES public.product_stock_items(id) ON DELETE RESTRICT,
+  packs            INTEGER NOT NULL CHECK (packs > 0),
+  loose_qty        NUMERIC(18,3) NOT NULL CHECK (loose_qty > 0),  -- base units taken off loose stock
+  loose_before     NUMERIC(18,3) NOT NULL,
+  loose_after      NUMERIC(18,3) NOT NULL,
+  packs_before     NUMERIC(18,3) NOT NULL,
+  packs_after      NUMERIC(18,3) NOT NULL,
+  actor            TEXT,
+  notes            TEXT,
+  idempotency_key  TEXT UNIQUE,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+
+-- ----------------------------------------------------------------------------
+-- K2. STOCK MOVEMENT LOG: extra columns on the existing inventory_logs table
+-- (old rows keep working; old_quantity / new_quantity stay for them)
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS stock_item_id   UUID REFERENCES public.product_stock_items(id) ON DELETE RESTRICT;
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS movement_type   TEXT;
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS sell_type       TEXT;
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS quantity        NUMERIC(18,3);  -- signed change, base units
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS qty_before      NUMERIC(18,3);
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS qty_after       NUMERIC(18,3);
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS unit            TEXT;           -- mg | ml | pack
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS product_name    TEXT;
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS item_label      TEXT;
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS actor           TEXT;
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS notes           TEXT;
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS conversion_id   UUID REFERENCES public.stock_conversions(id) ON DELETE RESTRICT;
+ALTER TABLE public.inventory_logs ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_inventory_logs_idem ON public.inventory_logs (idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_inventory_logs_item ON public.inventory_logs (stock_item_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_inventory_logs_created ON public.inventory_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_inventory_logs_reference ON public.inventory_logs (reference_id);
+
+
+-- ----------------------------------------------------------------------------
+-- K4. ORDER LINES: decimal quantities + link to the selling option
+-- INTEGER -> NUMERIC keeps every existing value exactly (widening only).
+-- ----------------------------------------------------------------------------
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'order_items' AND column_name = 'quantity'
+      AND data_type IN ('integer', 'bigint', 'smallint')
+  ) THEN
+    ALTER TABLE public.order_items ALTER COLUMN quantity TYPE NUMERIC(14,3);
+  END IF;
+END $$;
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS stock_item_id UUID REFERENCES public.product_stock_items(id) ON DELETE RESTRICT;
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS sell_type     TEXT;
+CREATE INDEX IF NOT EXISTS idx_order_items_stock_item ON public.order_items (stock_item_id);
+
+
+-- ----------------------------------------------------------------------------
+-- K5. One bill per invoice number (protects against double-saving a sale)
+-- Skipped with a notice if duplicates already exist; the sale function also
+-- serialises by invoice number, so it stays safe either way.
+-- ----------------------------------------------------------------------------
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'uq_orders_invoice_no'
+  ) THEN
+    IF EXISTS (
+      SELECT invoice_no FROM public.orders WHERE invoice_no IS NOT NULL GROUP BY invoice_no HAVING COUNT(*) > 1
+    ) THEN
+      RAISE NOTICE 'orders has duplicate invoice numbers; unique index uq_orders_invoice_no was NOT created.';
+    ELSE
+      CREATE UNIQUE INDEX uq_orders_invoice_no ON public.orders (invoice_no) WHERE invoice_no IS NOT NULL;
+    END IF;
+  END IF;
+END $$;
+
+
+-- ----------------------------------------------------------------------------
+-- K6a. Write one movement row (internal helper)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_log_movement(
+  p_item          public.product_stock_items,
+  p_type          TEXT,
+  p_before        NUMERIC,
+  p_after         NUMERIC,
+  p_reference     TEXT,
+  p_notes         TEXT,
+  p_actor         TEXT,
+  p_key           TEXT,
+  p_conversion_id UUID DEFAULT NULL
+)
+RETURNS public.inventory_logs
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_name  TEXT;
+  v_label TEXT;
+  v_row   public.inventory_logs;
+BEGIN
+  SELECT name INTO v_name FROM public.products WHERE id = p_item.product_id;
+  v_label := COALESCE(NULLIF(trim(p_item.label), ''),
+    CASE WHEN p_item.sell_type = 'LOOSE' THEN 'Loose'
+         ELSE trim(to_char(p_item.pack_size, 'FM999999990.###')) || ' ' ||
+              CASE WHEN p_item.unit = 'l' THEN 'L' ELSE p_item.unit END || ' ' ||
+              initcap(COALESCE(NULLIF(p_item.pack_type, ''), 'pack'))
+    END);
+  INSERT INTO public.inventory_logs (
+    product_id, stock_item_id, movement_type, sell_type, quantity, qty_before, qty_after, unit,
+    product_name, item_label, actor, notes, reference_id, idempotency_key, conversion_id,
+    -- legacy columns (whole numbers only; kept for older screens)
+    old_quantity, new_quantity, adjustment, reason
+  ) VALUES (
+    p_item.product_id::text, p_item.id, p_type, p_item.sell_type, p_after - p_before, p_before, p_after,
+    CASE WHEN p_item.sell_type = 'PACKAGED' THEN 'pack'
+         WHEN public.rnr_unit_measure(p_item.unit) = 'VOLUME' THEN 'ml' ELSE 'mg' END,
+    v_name, v_label, NULLIF(trim(COALESCE(p_actor, '')), ''), NULLIF(trim(COALESCE(p_notes, '')), ''),
+    NULLIF(trim(COALESCE(p_reference, '')), ''), p_key, p_conversion_id,
+    CASE WHEN p_item.sell_type = 'PACKAGED' THEN p_before::INTEGER END,
+    CASE WHEN p_item.sell_type = 'PACKAGED' THEN p_after::INTEGER END,
+    CASE WHEN p_item.sell_type = 'PACKAGED' THEN (p_after - p_before)::INTEGER ELSE 0 END,
+    p_type || ': [' || v_label || '] ' || COALESCE(p_notes, '')
+  ) RETURNING * INTO v_row;
+  RETURN v_row;
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- K6b. Add / edit a product's selling options.
+-- p_items: [{ id?, sell_type, unit, pack_size?, pack_type?, label?, cost_price,
+--            selling_price, low_stock_qty (base units), opening_qty (base units, new only),
+--            show_in_billing, sort_order }]
+-- Existing options keep their stock and barcode (stock changes go through
+-- rnr_adjust_stock). Options left out are switched off, only when their stock is 0.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_save_stock_items(
+  p_product_id UUID,
+  p_items      JSONB,
+  p_actor      TEXT DEFAULT NULL
+)
+RETURNS SETOF public.product_stock_items
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_el      JSONB;
+  v_item    public.product_stock_items;
+  v_keep    UUID[] := ARRAY[]::UUID[];
+  v_type    TEXT;
+  v_unit    TEXT;
+  v_open    NUMERIC;
+  v_size    NUMERIC;
+  v_id      UUID;
+BEGIN
+  PERFORM 1 FROM public.products WHERE id = p_product_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PRODUCT_NOT_FOUND: Product % not found', p_product_id;
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'INVALID_OPTIONS: Add at least one selling option (Loose or a package size).';
+  END IF;
+
+  -- Options removed in the form: switch off first (history stays). Refuse while they still hold stock.
+  SELECT COALESCE(array_agg(NULLIF(e->>'id', '')::UUID) FILTER (WHERE NULLIF(e->>'id', '') IS NOT NULL), ARRAY[]::UUID[])
+    INTO v_keep
+  FROM jsonb_array_elements(p_items) e;
+  FOR v_item IN
+    SELECT * FROM public.product_stock_items
+    WHERE product_id = p_product_id AND is_active AND NOT (id = ANY (v_keep))
+    FOR UPDATE
+  LOOP
+    IF v_item.stock_qty > 0 THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: "%" still has stock. Use Adjust Stock to bring it to 0 before removing it.',
+        COALESCE(v_item.label, CASE WHEN v_item.sell_type = 'LOOSE' THEN 'Loose' ELSE trim(to_char(v_item.pack_size, 'FM999999990.###')) || ' ' || v_item.unit || ' pack' END);
+    END IF;
+    UPDATE public.product_stock_items SET is_active = false, barcode = NULL WHERE id = v_item.id;
+  END LOOP;
+
+  FOR v_el IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_type := upper(COALESCE(v_el->>'sell_type', ''));
+    v_unit := lower(COALESCE(v_el->>'unit', ''));
+    v_size := NULLIF(v_el->>'pack_size', '')::NUMERIC;
+    v_open := COALESCE(NULLIF(v_el->>'opening_qty', '')::NUMERIC, 0);
+    IF v_type NOT IN ('LOOSE', 'PACKAGED') THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Selling type must be Loose or Packaged.';
+    END IF;
+    IF public.rnr_unit_factor(v_unit) IS NULL THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Unknown unit "%".', v_unit;
+    END IF;
+    IF v_open < 0 OR COALESCE((v_el->>'selling_price')::NUMERIC, 0) < 0 OR COALESCE((v_el->>'cost_price')::NUMERIC, 0) < 0
+       OR COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0) < 0 THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Quantities and prices cannot be negative.';
+    END IF;
+
+    v_id := NULLIF(v_el->>'id', '')::UUID;
+    IF v_id IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_id AND product_id = p_product_id FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A selling option no longer exists; refresh and try again.';
+      END IF;
+      IF v_item.sell_type <> v_type THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A saved option cannot change between Loose and Packaged; add a new one instead.';
+      END IF;
+      IF v_item.stock_qty > 0 AND public.rnr_unit_measure(v_item.unit) <> public.rnr_unit_measure(v_unit) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: % has stock, so its unit cannot change between weight, volume and count.', COALESCE(v_item.label, v_type);
+      END IF;
+      IF v_type = 'PACKAGED' AND v_item.stock_qty > 0
+         AND (v_item.pack_size IS DISTINCT FROM v_size OR v_item.unit IS DISTINCT FROM v_unit) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A pack size with stock cannot be resized; add a new package size instead.';
+      END IF;
+      UPDATE public.product_stock_items SET
+        unit            = v_unit,
+        pack_size       = CASE WHEN v_type = 'PACKAGED' THEN v_size END,
+        pack_type       = CASE WHEN v_type = 'PACKAGED' THEN NULLIF(v_el->>'pack_type', '') END,
+        label           = NULLIF(trim(COALESCE(v_el->>'label', '')), ''),
+        cost_price      = COALESCE((v_el->>'cost_price')::NUMERIC, 0),
+        selling_price   = COALESCE((v_el->>'selling_price')::NUMERIC, 0),
+        low_stock_qty   = COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0),
+        show_in_billing = COALESCE((v_el->>'show_in_billing')::BOOLEAN, true),
+        sort_order      = COALESCE((v_el->>'sort_order')::INTEGER, sort_order),
+        is_active       = true
+      WHERE id = v_id;
+    ELSE
+      IF v_type = 'PACKAGED' AND v_open <> trunc(v_open) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: Opening packs must be a whole number.';
+      END IF;
+      INSERT INTO public.product_stock_items (
+        product_id, sell_type, unit, pack_size, pack_type, label, stock_qty, low_stock_qty,
+        cost_price, selling_price, show_in_billing, sort_order
+      ) VALUES (
+        p_product_id, v_type, v_unit,
+        CASE WHEN v_type = 'PACKAGED' THEN v_size END,
+        CASE WHEN v_type = 'PACKAGED' THEN NULLIF(v_el->>'pack_type', '') END,
+        NULLIF(trim(COALESCE(v_el->>'label', '')), ''),
+        v_open,
+        COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0),
+        COALESCE((v_el->>'cost_price')::NUMERIC, 0),
+        COALESCE((v_el->>'selling_price')::NUMERIC, 0),
+        COALESCE((v_el->>'show_in_billing')::BOOLEAN, true),
+        COALESCE((v_el->>'sort_order')::INTEGER, 0)
+      ) RETURNING * INTO v_item;
+      IF v_open > 0 THEN
+        PERFORM public.rnr_log_movement(v_item, 'OPENING', 0, v_open, NULL, 'Opening stock', p_actor, NULL);
+      END IF;
+    END IF;
+  END LOOP;
+
+  RETURN QUERY SELECT * FROM public.product_stock_items WHERE product_id = p_product_id AND is_active ORDER BY sort_order, created_at;
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- K6c. Save a bill and take its stock off, all-or-nothing.
+--   p_order : the orders row as JSON (only columns that exist are used)
+--   p_items : [{ product_id?, stock_item_id?, sell_type?, name, quantity, unit, base_price, line_total }]
+--             LOOSE lines: quantity is in `unit` (0.1 with unit "kg" = 100 g).
+--             PACKAGED lines: quantity is a whole number of packs.
+-- Retry-safe: the same invoice_no never saves twice or deducts twice.
+-- Concurrency-safe: stock rows are locked in a fixed order and checked before
+-- any change, so two counters can never sell the same stock twice.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_record_sale(
+  p_order JSONB,
+  p_items JSONB,
+  p_actor TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_invoice  TEXT := NULLIF(trim(COALESCE(p_order->>'invoice_no', '')), '');
+  v_existing public.orders;
+  v_order    public.orders;
+  v_cols     TEXT;
+  v_line     JSONB;
+  v_item     public.product_stock_items;
+  v_need     RECORD;
+  v_after    NUMERIC;
+  v_errors   TEXT[] := ARRAY[]::TEXT[];
+  v_pname    TEXT;
+BEGIN
+  IF v_invoice IS NULL THEN
+    RAISE EXCEPTION 'INVALID_SALE: invoice number is required';
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' THEN
+    RAISE EXCEPTION 'INVALID_SALE: items must be a list';
+  END IF;
+
+  -- Serialise retries of the same bill.
+  PERFORM pg_advisory_xact_lock(hashtext('rnr_sale:' || v_invoice));
+  SELECT * INTO v_existing FROM public.orders WHERE invoice_no = v_invoice LIMIT 1;
+  IF FOUND THEN
+    RETURN jsonb_build_object('order', to_jsonb(v_existing), 'duplicate', true);
+  END IF;
+
+  -- Work out what each selling option needs (base units), validating every line.
+  CREATE TEMP TABLE IF NOT EXISTS rnr_sale_need (stock_item_id UUID PRIMARY KEY, need NUMERIC) ON COMMIT DROP;
+  TRUNCATE rnr_sale_need;
+
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    IF COALESCE((v_line->>'quantity')::NUMERIC, 0) <= 0 THEN
+      RAISE EXCEPTION 'INVALID_SALE: "%" needs a quantity greater than 0.', COALESCE(v_line->>'name', 'Item');
+    END IF;
+    IF NULLIF(v_line->>'stock_item_id', '') IS NULL THEN
+      CONTINUE; -- custom / free-text line: no stock to take
+    END IF;
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = (v_line->>'stock_item_id')::UUID;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'INVALID_SALE: "%" is no longer in inventory. Refresh billing and try again.', COALESCE(v_line->>'name', 'Item');
+    END IF;
+    IF v_item.sell_type = 'LOOSE' THEN
+      IF public.rnr_unit_measure(v_line->>'unit') IS DISTINCT FROM public.rnr_unit_measure(v_item.unit) THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold by %, not by "%".', COALESCE(v_line->>'name', 'Item'),
+          lower(public.rnr_unit_measure(v_item.unit)), COALESCE(v_line->>'unit', '?');
+      END IF;
+      INSERT INTO rnr_sale_need VALUES (v_item.id, round((v_line->>'quantity')::NUMERIC * public.rnr_unit_factor(v_line->>'unit'), 3))
+      ON CONFLICT (stock_item_id) DO UPDATE SET need = rnr_sale_need.need + EXCLUDED.need;
+    ELSE
+      IF (v_line->>'quantity')::NUMERIC <> trunc((v_line->>'quantity')::NUMERIC) THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold in whole packs.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      INSERT INTO rnr_sale_need VALUES (v_item.id, (v_line->>'quantity')::NUMERIC)
+      ON CONFLICT (stock_item_id) DO UPDATE SET need = rnr_sale_need.need + EXCLUDED.need;
+    END IF;
+  END LOOP;
+
+  -- Lock in a fixed order (no deadlocks), then check everything before changing anything.
+  FOR v_need IN
+    SELECT n.stock_item_id, n.need FROM rnr_sale_need n ORDER BY n.stock_item_id
+  LOOP
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_need.stock_item_id FOR UPDATE;
+    SELECT name INTO v_pname FROM public.products WHERE id = v_item.product_id;
+    IF NOT v_item.is_active THEN
+      v_errors := v_errors || format('%s (%s) is no longer sold', v_pname, COALESCE(v_item.label, lower(v_item.sell_type)));
+    ELSIF v_item.stock_qty < v_need.need THEN
+      v_errors := v_errors || format('%s – %s: needs %s, only %s in stock',
+        v_pname,
+        COALESCE(v_item.label, CASE WHEN v_item.sell_type = 'LOOSE' THEN 'Loose' ELSE trim(to_char(v_item.pack_size, 'FM999999990.###')) || ' ' || v_item.unit || ' pack' END),
+        CASE WHEN v_item.sell_type = 'LOOSE'
+             THEN trim(to_char(v_need.need / public.rnr_unit_factor(v_item.unit), 'FM999999990.###')) || ' ' || v_item.unit
+             ELSE v_need.need::INTEGER::TEXT END,
+        CASE WHEN v_item.sell_type = 'LOOSE'
+             THEN trim(to_char(v_item.stock_qty / public.rnr_unit_factor(v_item.unit), 'FM999999990.###')) || ' ' || v_item.unit
+             ELSE v_item.stock_qty::INTEGER::TEXT END);
+    END IF;
+  END LOOP;
+  IF array_length(v_errors, 1) > 0 THEN
+    RAISE EXCEPTION 'INSUFFICIENT_STOCK: %', array_to_string(v_errors, '; ');
+  END IF;
+
+  -- Save the bill (only the columns this database has).
+  SELECT string_agg(quote_ident(c.column_name), ', ')
+    INTO v_cols
+  FROM information_schema.columns c
+  WHERE c.table_schema = 'public' AND c.table_name = 'orders'
+    AND p_order ? c.column_name
+    AND c.is_generated = 'NEVER';
+  EXECUTE format(
+    'INSERT INTO public.orders (%1$s) SELECT %1$s FROM jsonb_populate_record(NULL::public.orders, $1) RETURNING *',
+    v_cols
+  ) INTO v_order USING p_order;
+
+  -- Bill lines.
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    INSERT INTO public.order_items (
+      order_id, product_id, product_name, name, quantity, unit, base_price, line_total,
+      snapshot_name, snapshot_price, stock_item_id, sell_type
+    ) VALUES (
+      v_order.id,
+      NULLIF(v_line->>'product_id', ''),
+      v_line->>'name',
+      v_line->>'name',
+      (v_line->>'quantity')::NUMERIC,
+      COALESCE(NULLIF(v_line->>'unit', ''), 'piece'),
+      COALESCE((v_line->>'base_price')::NUMERIC, 0),
+      COALESCE((v_line->>'line_total')::NUMERIC, round((v_line->>'quantity')::NUMERIC * COALESCE((v_line->>'base_price')::NUMERIC, 0), 2)),
+      v_line->>'name',
+      COALESCE((v_line->>'base_price')::NUMERIC, 0),
+      NULLIF(v_line->>'stock_item_id', '')::UUID,
+      NULLIF(v_line->>'sell_type', '')
+    );
+  END LOOP;
+
+  -- Take the stock off and log it (rows are already locked).
+  FOR v_need IN SELECT n.stock_item_id, n.need FROM rnr_sale_need n ORDER BY n.stock_item_id LOOP
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_need.stock_item_id;
+    v_after := v_item.stock_qty - v_need.need;
+    UPDATE public.product_stock_items SET stock_qty = v_after WHERE id = v_item.id;
+    PERFORM public.rnr_log_movement(v_item, 'SALE', v_item.stock_qty, v_after, v_invoice, NULL, p_actor,
+      'SALE:' || v_invoice || ':' || v_item.id::TEXT);
+  END LOOP;
+
+  RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', false);
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- K6d. Stock adjustments: supplier receipt, returns, damage, recount.
+--   p_type: PURCHASE | CUSTOMER_RETURN | SUPPLIER_RETURN | DAMAGE | CORRECTION
+--   p_qty : base units (mg / ml / packs). For CORRECTION it is the exact new stock.
+--   p_key : retry key; the same key never applies twice.
+-- A customer return against an invoice cannot exceed what that invoice sold
+-- (minus earlier returns).
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_adjust_stock(
+  p_item_id   UUID,
+  p_type      TEXT,
+  p_qty       NUMERIC,
+  p_reference TEXT DEFAULT NULL,
+  p_notes     TEXT DEFAULT NULL,
+  p_actor     TEXT DEFAULT NULL,
+  p_key       TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_type   TEXT := upper(COALESCE(p_type, ''));
+  v_item   public.product_stock_items;
+  v_after  NUMERIC;
+  v_log    public.inventory_logs;
+  v_sold   NUMERIC;
+  v_back   NUMERIC;
+  v_order  UUID;
+BEGIN
+  IF p_key IS NOT NULL THEN
+    SELECT * INTO v_log FROM public.inventory_logs WHERE idempotency_key = p_key;
+    IF FOUND THEN
+      RETURN jsonb_build_object('movement', to_jsonb(v_log), 'duplicate', true);
+    END IF;
+  END IF;
+  IF v_type NOT IN ('PURCHASE', 'CUSTOMER_RETURN', 'SUPPLIER_RETURN', 'DAMAGE', 'CORRECTION') THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Unknown adjustment type %', p_type;
+  END IF;
+  IF p_qty IS NULL OR p_qty < 0 OR (v_type <> 'CORRECTION' AND p_qty = 0) THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Enter a quantity greater than 0.';
+  END IF;
+
+  SELECT * INTO v_item FROM public.product_stock_items WHERE id = p_item_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Selling option not found; refresh and try again.';
+  END IF;
+  IF v_item.sell_type = 'PACKAGED' AND p_qty <> trunc(p_qty) THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Packs are counted in whole numbers.';
+  END IF;
+
+  IF v_type = 'CUSTOMER_RETURN' AND NULLIF(trim(COALESCE(p_reference, '')), '') IS NOT NULL THEN
+    SELECT id INTO v_order FROM public.orders WHERE invoice_no = trim(p_reference) LIMIT 1;
+    IF v_order IS NOT NULL THEN
+      SELECT COALESCE(SUM(CASE WHEN v_item.sell_type = 'LOOSE'
+                               THEN oi.quantity * public.rnr_unit_factor(oi.unit)
+                               ELSE oi.quantity END), 0)
+        INTO v_sold
+      FROM public.order_items oi
+      WHERE oi.order_id = v_order AND oi.stock_item_id = v_item.id;
+      SELECT COALESCE(SUM(quantity), 0) INTO v_back
+      FROM public.inventory_logs
+      WHERE stock_item_id = v_item.id AND movement_type = 'CUSTOMER_RETURN' AND reference_id = trim(p_reference);
+      IF v_sold = 0 THEN
+        RAISE EXCEPTION 'INVALID_ADJUSTMENT: Invoice % did not sell this item.', trim(p_reference);
+      END IF;
+      IF v_back + p_qty > v_sold THEN
+        RAISE EXCEPTION 'INVALID_ADJUSTMENT: Invoice % sold % and % was already returned; this return is too large.',
+          trim(p_reference),
+          public.rnr_fmt_qty(v_sold, v_item.sell_type, v_item.unit),
+          public.rnr_fmt_qty(v_back, v_item.sell_type, v_item.unit);
+      END IF;
+    END IF;
+  END IF;
+
+  v_after := CASE v_type
+    WHEN 'PURCHASE'        THEN v_item.stock_qty + p_qty
+    WHEN 'CUSTOMER_RETURN' THEN v_item.stock_qty + p_qty
+    WHEN 'SUPPLIER_RETURN' THEN v_item.stock_qty - p_qty
+    WHEN 'DAMAGE'          THEN v_item.stock_qty - p_qty
+    ELSE p_qty
+  END;
+  IF v_after < 0 THEN
+    RAISE EXCEPTION 'INSUFFICIENT_STOCK: Only % in stock; cannot take off %.',
+      public.rnr_fmt_qty(v_item.stock_qty, v_item.sell_type, v_item.unit),
+      public.rnr_fmt_qty(p_qty, v_item.sell_type, v_item.unit);
+  END IF;
+  IF v_after = v_item.stock_qty THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Nothing to change; the new stock equals the current stock.';
+  END IF;
+
+  UPDATE public.product_stock_items SET stock_qty = v_after WHERE id = v_item.id;
+  v_log := public.rnr_log_movement(v_item, v_type, v_item.stock_qty, v_after, p_reference, p_notes, p_actor, p_key);
+  RETURN jsonb_build_object('movement', to_jsonb(v_log), 'duplicate', false);
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- K6e. Packing: turn loose stock into packs of the same product, all-or-nothing.
+-- Ten 100 g packets take 1 kg off loose and add 10 packs; total weight is unchanged.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_pack_stock(
+  p_loose_item_id UUID,
+  p_pack_item_id  UUID,
+  p_packs         INTEGER,
+  p_notes         TEXT DEFAULT NULL,
+  p_actor         TEXT DEFAULT NULL,
+  p_key           TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_loose  public.product_stock_items;
+  v_pack   public.product_stock_items;
+  v_need   NUMERIC;
+  v_conv   public.stock_conversions;
+BEGIN
+  IF p_key IS NOT NULL THEN
+    SELECT * INTO v_conv FROM public.stock_conversions WHERE idempotency_key = p_key;
+    IF FOUND THEN
+      RETURN jsonb_build_object('conversion', to_jsonb(v_conv), 'duplicate', true);
+    END IF;
+  END IF;
+  IF p_packs IS NULL OR p_packs <= 0 THEN
+    RAISE EXCEPTION 'INVALID_PACKING: Enter how many packs to make (a whole number above 0).';
+  END IF;
+
+  -- Lock both rows in a fixed order.
+  PERFORM 1 FROM public.product_stock_items WHERE id IN (p_loose_item_id, p_pack_item_id) ORDER BY id FOR UPDATE;
+  SELECT * INTO v_loose FROM public.product_stock_items WHERE id = p_loose_item_id;
+  SELECT * INTO v_pack  FROM public.product_stock_items WHERE id = p_pack_item_id;
+  IF v_loose.id IS NULL OR v_pack.id IS NULL THEN
+    RAISE EXCEPTION 'INVALID_PACKING: Selling option not found; refresh and try again.';
+  END IF;
+  IF v_loose.sell_type <> 'LOOSE' OR v_pack.sell_type <> 'PACKAGED' THEN
+    RAISE EXCEPTION 'INVALID_PACKING: Pick the Loose stock and a package size.';
+  END IF;
+  IF v_loose.product_id <> v_pack.product_id THEN
+    RAISE EXCEPTION 'INVALID_PACKING: Loose stock and packs must belong to the same product.';
+  END IF;
+  IF NOT v_loose.is_active OR NOT v_pack.is_active THEN
+    RAISE EXCEPTION 'INVALID_PACKING: One of these options is switched off.';
+  END IF;
+  IF public.rnr_unit_measure(v_pack.unit) IS DISTINCT FROM public.rnr_unit_measure(v_loose.unit) THEN
+    RAISE EXCEPTION 'INVALID_PACKING: A % pack cannot be filled from loose stock measured in %.', v_pack.unit, v_loose.unit;
+  END IF;
+
+  v_need := round(p_packs * v_pack.pack_size * public.rnr_unit_factor(v_pack.unit), 3);
+  IF v_loose.stock_qty < v_need THEN
+    RAISE EXCEPTION 'INSUFFICIENT_STOCK: Packing % needs % % of loose stock; only % % is available.',
+      p_packs,
+      trim(to_char(v_need / public.rnr_unit_factor(v_loose.unit), 'FM999999990.###')), v_loose.unit,
+      trim(to_char(v_loose.stock_qty / public.rnr_unit_factor(v_loose.unit), 'FM999999990.###')), v_loose.unit;
+  END IF;
+
+  INSERT INTO public.stock_conversions (
+    product_id, loose_item_id, pack_item_id, packs, loose_qty,
+    loose_before, loose_after, packs_before, packs_after, actor, notes, idempotency_key
+  ) VALUES (
+    v_loose.product_id, v_loose.id, v_pack.id, p_packs, v_need,
+    v_loose.stock_qty, v_loose.stock_qty - v_need, v_pack.stock_qty, v_pack.stock_qty + p_packs,
+    NULLIF(trim(COALESCE(p_actor, '')), ''), NULLIF(trim(COALESCE(p_notes, '')), ''), p_key
+  ) RETURNING * INTO v_conv;
+
+  UPDATE public.product_stock_items SET stock_qty = v_conv.loose_after WHERE id = v_loose.id;
+  UPDATE public.product_stock_items SET stock_qty = v_conv.packs_after WHERE id = v_pack.id;
+  PERFORM public.rnr_log_movement(v_loose, 'PACK_OUT', v_conv.loose_before, v_conv.loose_after, v_conv.id::TEXT, p_notes, p_actor,
+    CASE WHEN p_key IS NULL THEN NULL ELSE p_key || ':out' END, v_conv.id);
+  PERFORM public.rnr_log_movement(v_pack, 'PACK_IN', v_conv.packs_before, v_conv.packs_after, v_conv.id::TEXT, p_notes, p_actor,
+    CASE WHEN p_key IS NULL THEN NULL ELSE p_key || ':in' END, v_conv.id);
+
+  RETURN jsonb_build_object('conversion', to_jsonb(v_conv), 'duplicate', false);
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- K6f. Barcodes: give one packaged option a code (never a loose one), uniquely.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_assign_barcode(p_item_id UUID, p_barcode TEXT)
+RETURNS public.product_stock_items
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_code  TEXT := upper(trim(COALESCE(p_barcode, '')));
+  v_item  public.product_stock_items;
+  v_other public.product_stock_items;
+  v_name  TEXT;
+BEGIN
+  IF v_code !~ '^[A-Z0-9_-]{4,32}$' THEN
+    RAISE EXCEPTION 'INVALID_BARCODE: "%" is not a valid item code (4-32 letters, numbers, - or _).', p_barcode;
+  END IF;
+  SELECT * INTO v_item FROM public.product_stock_items WHERE id = p_item_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INVALID_BARCODE: Selling option not found; refresh and try again.';
+  END IF;
+  IF v_item.sell_type = 'LOOSE' THEN
+    RAISE EXCEPTION 'INVALID_BARCODE: Loose products are sold by weight or volume and never get a barcode.';
+  END IF;
+  IF v_item.barcode IS NOT NULL AND upper(v_item.barcode) = v_code THEN
+    RETURN v_item;
+  END IF;
+  SELECT * INTO v_other FROM public.product_stock_items WHERE upper(barcode) = v_code AND id <> v_item.id LIMIT 1;
+  IF FOUND THEN
+    SELECT name INTO v_name FROM public.products WHERE id = v_other.product_id;
+    RAISE EXCEPTION 'INVALID_BARCODE: Code % is already used by "%".', v_code, v_name;
+  END IF;
+  UPDATE public.product_stock_items SET barcode = v_code WHERE id = v_item.id RETURNING * INTO v_item;
+  RETURN v_item;
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- K7. Copy existing products into selling options (once per product).
+--   A product with size / colour variants -> one PACKAGED option per variant
+--   (1 piece each, keeping its price, cost, stock, alert and barcode).
+--   A product without variants -> one PACKAGED option "1 piece".
+-- Nothing is removed from products; their old columns stay as they were.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+  p   RECORD;
+  v   JSONB;
+  n   INTEGER;
+  code TEXT;
+BEGIN
+  FOR p IN
+    SELECT * FROM public.products pr
+    WHERE COALESCE(pr.item_type, 'product') <> 'service'
+      AND NOT EXISTS (SELECT 1 FROM public.product_stock_items s WHERE s.product_id = pr.id)
+  LOOP
+    n := 0;
+    IF jsonb_typeof(p.variants) = 'array' AND jsonb_array_length(p.variants) > 0 THEN
+      FOR v IN SELECT * FROM jsonb_array_elements(p.variants) LOOP
+        IF NULLIF(trim(COALESCE(v->>'name', '')), '') IS NULL THEN CONTINUE; END IF;
+        n := n + 1;
+        code := upper(NULLIF(trim(COALESCE(v->>'barcode', '')), ''));
+        IF code IS NOT NULL AND (code !~ '^[A-Z0-9_-]{4,32}$'
+            OR EXISTS (SELECT 1 FROM public.product_stock_items s WHERE upper(s.barcode) = code)) THEN
+          code := NULL;
+        END IF;
+        INSERT INTO public.product_stock_items (
+          product_id, sell_type, unit, pack_size, pack_type, label, stock_qty, low_stock_qty,
+          cost_price, selling_price, barcode, show_in_billing, is_active, sort_order, legacy_variant_id
+        ) VALUES (
+          p.id, 'PACKAGED', 'piece', 1, 'piece', trim(v->>'name'),
+          GREATEST(0, floor(COALESCE(NULLIF(v->>'stock', '')::NUMERIC, 0))),
+          GREATEST(0, floor(COALESCE(NULLIF(v->>'lowStockAlert', '')::NUMERIC, 0))),
+          GREATEST(0, COALESCE(NULLIF(v->>'cost', '')::NUMERIC, p.purchase_price, 0)),
+          GREATEST(0, COALESCE(NULLIF(v->>'price', '')::NUMERIC, p.price, 0)),
+          code, COALESCE(p.show_in_billing, true), COALESCE(p.is_active, true), n, v->>'id'
+        );
+      END LOOP;
+    END IF;
+    IF n = 0 THEN
+      code := upper(NULLIF(trim(COALESCE(p.barcode, '')), ''));
+      IF code IS NOT NULL AND (code !~ '^[A-Z0-9_-]{4,32}$'
+          OR EXISTS (SELECT 1 FROM public.product_stock_items s WHERE upper(s.barcode) = code)) THEN
+        code := NULL;
+      END IF;
+      INSERT INTO public.product_stock_items (
+        product_id, sell_type, unit, pack_size, pack_type, label, stock_qty, low_stock_qty,
+        cost_price, selling_price, barcode, show_in_billing, is_active
+      ) VALUES (
+        p.id, 'PACKAGED', 'piece', 1, 'piece', NULL,
+        GREATEST(0, COALESCE(p.stock_quantity, p.stock, 0)),
+        GREATEST(0, COALESCE(p.low_stock_alert, 0)),
+        GREATEST(0, COALESCE(p.purchase_price, 0)),
+        GREATEST(0, COALESCE(p.price, p.offer_price, 0)),
+        code, COALESCE(p.show_in_billing, true), COALESCE(p.is_active, true)
+      );
+    END IF;
+  END LOOP;
+END $$;
+
+
+-- ----------------------------------------------------------------------------
+-- K8. Permissions (same model as the rest of the app: anon key + passcode screens)
+-- ----------------------------------------------------------------------------
+GRANT ALL ON public.product_stock_items, public.stock_conversions TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION
+  public.rnr_unit_factor(TEXT), public.rnr_unit_measure(TEXT), public.rnr_fmt_qty(NUMERIC, TEXT, TEXT),
+  public.rnr_save_stock_items(UUID, JSONB, TEXT),
+  public.rnr_record_sale(JSONB, JSONB, TEXT),
+  public.rnr_adjust_stock(UUID, TEXT, NUMERIC, TEXT, TEXT, TEXT, TEXT),
+  public.rnr_pack_stock(UUID, UUID, INTEGER, TEXT, TEXT, TEXT),
+  public.rnr_assign_barcode(UUID, TEXT)
+TO anon, authenticated;
+-- The movement helper is internal only.
+REVOKE ALL ON FUNCTION public.rnr_log_movement(public.product_stock_items, TEXT, NUMERIC, NUMERIC, TEXT, TEXT, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
+
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['product_stock_items', 'stock_conversions'] LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('DROP POLICY IF EXISTS "Allow all" ON public.%I', t);
+    EXECUTE format('CREATE POLICY "Allow all" ON public.%I FOR ALL TO anon, authenticated USING (true) WITH CHECK (true)', t);
+  END LOOP;
+END $$;
+
+-- Ask the API to pick up the new tables / functions straight away.
+NOTIFY pgrst, 'reload schema';
+
+-- Quick check:
+--   SELECT p.name, s.sell_type, s.unit, s.pack_size, s.stock_qty, s.selling_price
+--   FROM product_stock_items s JOIN products p ON p.id = s.product_id ORDER BY p.name;
+
+
+-- ----------------------------------------------------------------------------
+-- L. FIXED LOOSE PRICES + LOOSE PRODUCT TRACKING (same as supabase_migrations/2026-12-13_fixed_loose_pricing_tracking.sql)
+-- ----------------------------------------------------------------------------
+-- ============================================================================
+-- AKSHAYA PRODUCTS - FIXED LOOSE PRICES + LOOSE PRODUCT TRACKING
+-- 2026-12-13   (run AFTER 2026-12-11_loose_packaged_inventory.sql)
+--
+-- Run once in Supabase -> SQL Editor -> New query -> paste -> Run.
+-- Safe to run again. ADDITIVE ONLY: nothing is dropped or deleted, no
+-- product, bill, stock or log row is changed except through the functions
+-- below when the app calls them.
+--
+-- BEFORE RUNNING ON A DATABASE WITH REAL DATA: take a backup first.
+--
+-- What it adds
+--   L1. product_stock_items.pricing_mode   PER_UNIT (₹ per kg / L, any weight)
+--                                          or FIXED (a price for each set quantity)
+--   L2. product_price_tiers                the FIXED quantity -> price list of a loose item
+--   L3. order_items.price_tier_id / tier_qty_base   which fixed quantity a bill line sold
+--   L4. loose_sale_tracking                one row per loose bill line (and per
+--                                          return), with the cost, revenue and profit
+--                                          worked out at the time of the sale
+--   L5. Functions (replaced / new; same names and arguments as before):
+--         rnr_save_stock_items   + pricing mode and fixed prices
+--         rnr_record_sale        + fixed-price lines and loose tracking rows
+--         rnr_adjust_stock       + a tracking row for loose customer returns
+--         rnr_void_sale  (new)   cancelling / deleting a bill puts its stock back once
+-- ============================================================================
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- ----------------------------------------------------------------------------
+-- L1. Pricing mode on a selling option
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.product_stock_items ADD COLUMN IF NOT EXISTS pricing_mode TEXT NOT NULL DEFAULT 'PER_UNIT';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'psi_pricing_mode_valid') THEN
+    ALTER TABLE public.product_stock_items
+      ADD CONSTRAINT psi_pricing_mode_valid CHECK (pricing_mode IN ('PER_UNIT', 'FIXED'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'psi_fixed_is_loose') THEN
+    ALTER TABLE public.product_stock_items
+      ADD CONSTRAINT psi_fixed_is_loose CHECK (pricing_mode = 'PER_UNIT' OR sell_type = 'LOOSE');
+  END IF;
+END $$;
+
+
+-- ----------------------------------------------------------------------------
+-- L2. Fixed prices: one row per quantity (base units: mg / ml) of a loose option
+-- Rows are switched off, never deleted, so old bills keep pointing at them.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.product_price_tiers (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  stock_item_id  UUID NOT NULL REFERENCES public.product_stock_items(id) ON DELETE CASCADE,
+  qty_base       NUMERIC(18,3) NOT NULL CHECK (qty_base > 0),
+  price          NUMERIC(12,2) NOT NULL CHECK (price > 0),
+  is_active      BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (stock_item_id, qty_base)
+);
+CREATE INDEX IF NOT EXISTS idx_price_tiers_item ON public.product_price_tiers (stock_item_id, qty_base);
+
+
+-- ----------------------------------------------------------------------------
+-- L3. Bill lines remember the fixed quantity they sold
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS price_tier_id UUID REFERENCES public.product_price_tiers(id) ON DELETE SET NULL;
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS tier_qty_base NUMERIC(18,3);
+
+
+-- ----------------------------------------------------------------------------
+-- L4. Loose product tracking. Written only by the sale / return / cancel
+-- functions; cost and price are copied at the time, so editing a product
+-- later never changes old rows.
+--   kind SALE   : qty_base > 0, revenue = line total, cost = qty x cost price
+--   kind RETURN : qty_base < 0 (customer return against the invoice)
+--   reversed_at : the bill was cancelled / deleted and its stock put back
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.loose_sale_tracking (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  kind            TEXT NOT NULL CHECK (kind IN ('SALE', 'RETURN')),
+  order_id        UUID,
+  order_item_id   UUID,
+  invoice_no      TEXT,
+  product_id      UUID,
+  stock_item_id   UUID REFERENCES public.product_stock_items(id) ON DELETE RESTRICT,
+  product_name    TEXT,
+  unit            TEXT NOT NULL,          -- the item's unit (kg, g, L, ml): cost price is per this unit
+  qty_base        NUMERIC(18,3) NOT NULL, -- mg / ml; negative for returns
+  pricing_mode    TEXT,
+  price_tier_id   UUID,
+  tier_qty_base   NUMERIC(18,3),
+  units_sold      NUMERIC(14,3),          -- bill line quantity (count of fixed packs, or weight in `unit`)
+  unit_price      NUMERIC(12,2),          -- bill line rate
+  revenue         NUMERIC(12,2) NOT NULL DEFAULT 0,
+  cost_per_unit   NUMERIC(12,2) NOT NULL DEFAULT 0,
+  cost_amount     NUMERIC(12,2) NOT NULL DEFAULT 0,
+  gross_profit    NUMERIC(12,2) NOT NULL DEFAULT 0,
+  stock_after     NUMERIC(18,3),
+  actor           TEXT,
+  reversed_at     TIMESTAMPTZ,
+  reversed_by     TEXT,
+  reverse_reason  TEXT,
+  idempotency_key TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_loose_tracking_created ON public.loose_sale_tracking (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_loose_tracking_invoice ON public.loose_sale_tracking (invoice_no);
+CREATE INDEX IF NOT EXISTS idx_loose_tracking_item ON public.loose_sale_tracking (stock_item_id, created_at DESC);
+
+
+-- ----------------------------------------------------------------------------
+-- L5a. Add / edit a product's selling options (+ pricing mode and fixed prices).
+-- p_items: [{ id?, sell_type, unit, pack_size?, pack_type?, label?, cost_price,
+--            selling_price, low_stock_qty (base units), opening_qty (base units, new only),
+--            show_in_billing, sort_order,
+--            pricing_mode? ('PER_UNIT' | 'FIXED'), price_tiers?: [{ qty_base, price }] }]
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_save_stock_items(
+  p_product_id UUID,
+  p_items      JSONB,
+  p_actor      TEXT DEFAULT NULL
+)
+RETURNS SETOF public.product_stock_items
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_el      JSONB;
+  v_tier    JSONB;
+  v_item    public.product_stock_items;
+  v_keep    UUID[] := ARRAY[]::UUID[];
+  v_qtys    NUMERIC[];
+  v_type    TEXT;
+  v_unit    TEXT;
+  v_mode    TEXT;
+  v_open    NUMERIC;
+  v_size    NUMERIC;
+  v_tq      NUMERIC;
+  v_tp      NUMERIC;
+  v_id      UUID;
+BEGIN
+  PERFORM 1 FROM public.products WHERE id = p_product_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PRODUCT_NOT_FOUND: Product % not found', p_product_id;
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'INVALID_OPTIONS: Add the loose stock or at least one package size.';
+  END IF;
+
+  -- Options removed in the form: switch off first (history stays). Refuse while they still hold stock.
+  SELECT COALESCE(array_agg(NULLIF(e->>'id', '')::UUID) FILTER (WHERE NULLIF(e->>'id', '') IS NOT NULL), ARRAY[]::UUID[])
+    INTO v_keep
+  FROM jsonb_array_elements(p_items) e;
+  FOR v_item IN
+    SELECT * FROM public.product_stock_items
+    WHERE product_id = p_product_id AND is_active AND NOT (id = ANY (v_keep))
+    FOR UPDATE
+  LOOP
+    IF v_item.stock_qty > 0 THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: "%" still has stock. Use Adjust Stock to bring it to 0 before removing it.',
+        COALESCE(v_item.label, CASE WHEN v_item.sell_type = 'LOOSE' THEN 'Loose' ELSE trim(to_char(v_item.pack_size, 'FM999999990.###')) || ' ' || v_item.unit || ' pack' END);
+    END IF;
+    UPDATE public.product_stock_items SET is_active = false, barcode = NULL WHERE id = v_item.id;
+  END LOOP;
+
+  FOR v_el IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_type := upper(COALESCE(v_el->>'sell_type', ''));
+    v_unit := lower(COALESCE(v_el->>'unit', ''));
+    v_size := NULLIF(v_el->>'pack_size', '')::NUMERIC;
+    v_open := COALESCE(NULLIF(v_el->>'opening_qty', '')::NUMERIC, 0);
+    v_mode := upper(COALESCE(NULLIF(v_el->>'pricing_mode', ''), 'PER_UNIT'));
+    IF v_type NOT IN ('LOOSE', 'PACKAGED') THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Selling type must be Loose or Packaged.';
+    END IF;
+    IF v_mode NOT IN ('PER_UNIT', 'FIXED') OR (v_mode = 'FIXED' AND v_type <> 'LOOSE') THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Fixed prices are only for loose stock.';
+    END IF;
+    IF public.rnr_unit_factor(v_unit) IS NULL THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Unknown unit "%".', v_unit;
+    END IF;
+    IF v_open < 0 OR COALESCE((v_el->>'selling_price')::NUMERIC, 0) < 0 OR COALESCE((v_el->>'cost_price')::NUMERIC, 0) < 0
+       OR COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0) < 0 THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Quantities and prices cannot be negative.';
+    END IF;
+
+    -- Fixed prices: check them all before saving anything.
+    v_qtys := ARRAY[]::NUMERIC[];
+    IF v_mode = 'FIXED' THEN
+      IF jsonb_typeof(v_el->'price_tiers') IS DISTINCT FROM 'array' OR jsonb_array_length(v_el->'price_tiers') = 0 THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: Enter a price for at least one fixed quantity.';
+      END IF;
+      FOR v_tier IN SELECT * FROM jsonb_array_elements(v_el->'price_tiers') LOOP
+        v_tq := round(NULLIF(v_tier->>'qty_base', '')::NUMERIC, 3);
+        v_tp := round(NULLIF(v_tier->>'price', '')::NUMERIC, 2);
+        IF v_tq IS NULL OR v_tq <= 0 THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: Every fixed quantity must be greater than 0.';
+        END IF;
+        IF v_tp IS NULL OR v_tp <= 0 THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: Every fixed price must be greater than 0.';
+        END IF;
+        IF v_tq = ANY (v_qtys) THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: The same fixed quantity is listed twice.';
+        END IF;
+        v_qtys := v_qtys || v_tq;
+      END LOOP;
+    END IF;
+
+    v_id := NULLIF(v_el->>'id', '')::UUID;
+    IF v_id IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_id AND product_id = p_product_id FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A selling option no longer exists; refresh and try again.';
+      END IF;
+      IF v_item.sell_type <> v_type THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A saved option cannot change between Loose and Packaged; add a new one instead.';
+      END IF;
+      IF v_item.stock_qty > 0 AND public.rnr_unit_measure(v_item.unit) <> public.rnr_unit_measure(v_unit) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: % has stock, so its unit cannot change between weight, volume and count.', COALESCE(v_item.label, v_type);
+      END IF;
+      IF v_type = 'PACKAGED' AND v_item.stock_qty > 0
+         AND (v_item.pack_size IS DISTINCT FROM v_size OR v_item.unit IS DISTINCT FROM v_unit) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A pack size with stock cannot be resized; add a new package size instead.';
+      END IF;
+      UPDATE public.product_stock_items SET
+        unit            = v_unit,
+        pack_size       = CASE WHEN v_type = 'PACKAGED' THEN v_size END,
+        pack_type       = CASE WHEN v_type = 'PACKAGED' THEN NULLIF(v_el->>'pack_type', '') END,
+        label           = NULLIF(trim(COALESCE(v_el->>'label', '')), ''),
+        cost_price      = COALESCE((v_el->>'cost_price')::NUMERIC, 0),
+        selling_price   = COALESCE((v_el->>'selling_price')::NUMERIC, 0),
+        low_stock_qty   = COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0),
+        show_in_billing = COALESCE((v_el->>'show_in_billing')::BOOLEAN, true),
+        sort_order      = COALESCE((v_el->>'sort_order')::INTEGER, sort_order),
+        pricing_mode    = v_mode,
+        is_active       = true
+      WHERE id = v_id
+      RETURNING * INTO v_item;
+    ELSE
+      IF v_type = 'PACKAGED' AND v_open <> trunc(v_open) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: Opening packs must be a whole number.';
+      END IF;
+      INSERT INTO public.product_stock_items (
+        product_id, sell_type, unit, pack_size, pack_type, label, stock_qty, low_stock_qty,
+        cost_price, selling_price, show_in_billing, sort_order, pricing_mode
+      ) VALUES (
+        p_product_id, v_type, v_unit,
+        CASE WHEN v_type = 'PACKAGED' THEN v_size END,
+        CASE WHEN v_type = 'PACKAGED' THEN NULLIF(v_el->>'pack_type', '') END,
+        NULLIF(trim(COALESCE(v_el->>'label', '')), ''),
+        v_open,
+        COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0),
+        COALESCE((v_el->>'cost_price')::NUMERIC, 0),
+        COALESCE((v_el->>'selling_price')::NUMERIC, 0),
+        COALESCE((v_el->>'show_in_billing')::BOOLEAN, true),
+        COALESCE((v_el->>'sort_order')::INTEGER, 0),
+        v_mode
+      ) RETURNING * INTO v_item;
+      IF v_open > 0 THEN
+        PERFORM public.rnr_log_movement(v_item, 'OPENING', 0, v_open, NULL, 'Opening stock', p_actor, NULL);
+      END IF;
+    END IF;
+
+    -- Fixed price list: upsert the given quantities, switch the rest off (old bills keep their link).
+    IF v_type = 'LOOSE' THEN
+      IF v_mode = 'FIXED' THEN
+        FOR v_tier IN SELECT * FROM jsonb_array_elements(v_el->'price_tiers') LOOP
+          INSERT INTO public.product_price_tiers (stock_item_id, qty_base, price, is_active)
+          VALUES (v_item.id, round((v_tier->>'qty_base')::NUMERIC, 3), round((v_tier->>'price')::NUMERIC, 2), true)
+          ON CONFLICT (stock_item_id, qty_base)
+          DO UPDATE SET price = EXCLUDED.price, is_active = true, updated_at = NOW();
+        END LOOP;
+      END IF;
+      UPDATE public.product_price_tiers SET is_active = false, updated_at = NOW()
+      WHERE stock_item_id = v_item.id AND is_active AND NOT (qty_base = ANY (v_qtys));
+    END IF;
+  END LOOP;
+
+  RETURN QUERY SELECT * FROM public.product_stock_items WHERE product_id = p_product_id AND is_active ORDER BY sort_order, created_at;
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- L5b. Save a bill and take its stock off, all-or-nothing.
+--   p_items : [{ product_id?, stock_item_id?, sell_type?, name, quantity, unit, base_price,
+--                line_total, price_tier_id? }]
+--     LOOSE per-unit lines : quantity is in `unit` (0.1 with unit "kg" = 100 g).
+--     LOOSE fixed lines    : price_tier_id set, quantity = how many of that fixed quantity.
+--     PACKAGED lines       : quantity is a whole number of packs.
+-- Every loose line also writes one loose_sale_tracking row (cost copied now).
+-- Retry-safe (same invoice_no never saves twice) and concurrency-safe (row locks).
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_record_sale(
+  p_order JSONB,
+  p_items JSONB,
+  p_actor TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_invoice  TEXT := NULLIF(trim(COALESCE(p_order->>'invoice_no', '')), '');
+  v_existing public.orders;
+  v_order    public.orders;
+  v_cols     TEXT;
+  v_line     JSONB;
+  v_item     public.product_stock_items;
+  v_tier     public.product_price_tiers;
+  v_need     RECORD;
+  v_after    NUMERIC;
+  v_errors   TEXT[] := ARRAY[]::TEXT[];
+  v_pname    TEXT;
+  v_qty      NUMERIC;
+  v_base     NUMERIC;
+  v_total    NUMERIC;
+  v_cost     NUMERIC;
+  v_left     NUMERIC;
+  v_oi       UUID;
+  v_idx      INTEGER := 0;
+BEGIN
+  IF v_invoice IS NULL THEN
+    RAISE EXCEPTION 'INVALID_SALE: invoice number is required';
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' THEN
+    RAISE EXCEPTION 'INVALID_SALE: items must be a list';
+  END IF;
+
+  -- Serialise retries of the same bill.
+  PERFORM pg_advisory_xact_lock(hashtext('rnr_sale:' || v_invoice));
+  SELECT * INTO v_existing FROM public.orders WHERE invoice_no = v_invoice LIMIT 1;
+  IF FOUND THEN
+    RETURN jsonb_build_object('order', to_jsonb(v_existing), 'duplicate', true);
+  END IF;
+
+  CREATE TEMP TABLE IF NOT EXISTS rnr_sale_need (stock_item_id UUID PRIMARY KEY, need NUMERIC) ON COMMIT DROP;
+  TRUNCATE rnr_sale_need;
+  CREATE TEMP TABLE IF NOT EXISTS rnr_sale_left (stock_item_id UUID PRIMARY KEY, left_qty NUMERIC) ON COMMIT DROP;
+  TRUNCATE rnr_sale_left;
+
+  -- Work out what each selling option needs (base units), validating every line.
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_qty := COALESCE((v_line->>'quantity')::NUMERIC, 0);
+    IF v_qty <= 0 THEN
+      RAISE EXCEPTION 'INVALID_SALE: "%" needs a quantity greater than 0.', COALESCE(v_line->>'name', 'Item');
+    END IF;
+    IF NULLIF(v_line->>'stock_item_id', '') IS NULL THEN
+      CONTINUE; -- custom / free-text line: no stock to take
+    END IF;
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = (v_line->>'stock_item_id')::UUID;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'INVALID_SALE: "%" is no longer in inventory. Refresh billing and try again.', COALESCE(v_line->>'name', 'Item');
+    END IF;
+    IF v_item.sell_type = 'LOOSE' AND NULLIF(v_line->>'price_tier_id', '') IS NOT NULL THEN
+      SELECT * INTO v_tier FROM public.product_price_tiers
+      WHERE id = (v_line->>'price_tier_id')::UUID AND stock_item_id = v_item.id;
+      IF NOT FOUND OR NOT v_tier.is_active THEN
+        RAISE EXCEPTION 'INVALID_SALE: The fixed quantity chosen for "%" is no longer offered. Refresh billing and pick again.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      IF v_qty <> trunc(v_qty) THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold in whole fixed quantities.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      v_base := round(v_qty * v_tier.qty_base, 3);
+    ELSIF v_item.sell_type = 'LOOSE' THEN
+      IF v_item.pricing_mode = 'FIXED' THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold at fixed quantities; pick one of them.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      IF public.rnr_unit_measure(v_line->>'unit') IS DISTINCT FROM public.rnr_unit_measure(v_item.unit) THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold by %, not by "%".', COALESCE(v_line->>'name', 'Item'),
+          lower(public.rnr_unit_measure(v_item.unit)), COALESCE(v_line->>'unit', '?');
+      END IF;
+      v_base := round(v_qty * public.rnr_unit_factor(v_line->>'unit'), 3);
+    ELSE
+      IF v_qty <> trunc(v_qty) THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold in whole packs.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      v_base := v_qty;
+    END IF;
+    INSERT INTO rnr_sale_need VALUES (v_item.id, v_base)
+    ON CONFLICT (stock_item_id) DO UPDATE SET need = rnr_sale_need.need + EXCLUDED.need;
+  END LOOP;
+
+  -- Lock in a fixed order (no deadlocks), then check everything before changing anything.
+  FOR v_need IN SELECT n.stock_item_id, n.need FROM rnr_sale_need n ORDER BY n.stock_item_id LOOP
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_need.stock_item_id FOR UPDATE;
+    SELECT name INTO v_pname FROM public.products WHERE id = v_item.product_id;
+    INSERT INTO rnr_sale_left VALUES (v_item.id, v_item.stock_qty);
+    IF NOT v_item.is_active THEN
+      v_errors := v_errors || format('%s (%s) is no longer sold', v_pname, COALESCE(v_item.label, lower(v_item.sell_type)));
+    ELSIF v_item.stock_qty < v_need.need THEN
+      v_errors := v_errors || format('%s – %s: needs %s, only %s in stock',
+        v_pname,
+        COALESCE(v_item.label, CASE WHEN v_item.sell_type = 'LOOSE' THEN 'Loose' ELSE trim(to_char(v_item.pack_size, 'FM999999990.###')) || ' ' || v_item.unit || ' pack' END),
+        public.rnr_fmt_qty(v_need.need, v_item.sell_type, v_item.unit),
+        public.rnr_fmt_qty(v_item.stock_qty, v_item.sell_type, v_item.unit));
+    END IF;
+  END LOOP;
+  IF array_length(v_errors, 1) > 0 THEN
+    RAISE EXCEPTION 'INSUFFICIENT_STOCK: %', array_to_string(v_errors, '; ');
+  END IF;
+
+  -- Save the bill (only the columns this database has).
+  SELECT string_agg(quote_ident(c.column_name), ', ')
+    INTO v_cols
+  FROM information_schema.columns c
+  WHERE c.table_schema = 'public' AND c.table_name = 'orders'
+    AND p_order ? c.column_name
+    AND c.is_generated = 'NEVER';
+  EXECUTE format(
+    'INSERT INTO public.orders (%1$s) SELECT %1$s FROM jsonb_populate_record(NULL::public.orders, $1) RETURNING *',
+    v_cols
+  ) INTO v_order USING p_order;
+
+  -- Bill lines (+ loose tracking rows).
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_idx := v_idx + 1;
+    v_qty := (v_line->>'quantity')::NUMERIC;
+    v_total := COALESCE((v_line->>'line_total')::NUMERIC, round(v_qty * COALESCE((v_line->>'base_price')::NUMERIC, 0), 2));
+    v_item := NULL;
+    v_tier := NULL;
+    IF NULLIF(v_line->>'stock_item_id', '') IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = (v_line->>'stock_item_id')::UUID;
+      IF v_item.sell_type = 'LOOSE' AND NULLIF(v_line->>'price_tier_id', '') IS NOT NULL THEN
+        SELECT * INTO v_tier FROM public.product_price_tiers WHERE id = (v_line->>'price_tier_id')::UUID;
+      END IF;
+    END IF;
+
+    INSERT INTO public.order_items (
+      order_id, product_id, product_name, name, quantity, unit, base_price, line_total,
+      snapshot_name, snapshot_price, stock_item_id, sell_type, price_tier_id, tier_qty_base
+    ) VALUES (
+      v_order.id,
+      NULLIF(v_line->>'product_id', ''),
+      v_line->>'name',
+      v_line->>'name',
+      v_qty,
+      COALESCE(NULLIF(v_line->>'unit', ''), 'piece'),
+      COALESCE((v_line->>'base_price')::NUMERIC, 0),
+      v_total,
+      v_line->>'name',
+      COALESCE((v_line->>'base_price')::NUMERIC, 0),
+      NULLIF(v_line->>'stock_item_id', '')::UUID,
+      NULLIF(v_line->>'sell_type', ''),
+      v_tier.id,
+      v_tier.qty_base
+    ) RETURNING id INTO v_oi;
+
+    IF v_item.id IS NOT NULL AND v_item.sell_type = 'LOOSE' THEN
+      v_base := CASE WHEN v_tier.id IS NOT NULL THEN round(v_qty * v_tier.qty_base, 3)
+                     ELSE round(v_qty * public.rnr_unit_factor(v_line->>'unit'), 3) END;
+      v_cost := round(v_base / public.rnr_unit_factor(v_item.unit) * v_item.cost_price, 2);
+      UPDATE rnr_sale_left SET left_qty = left_qty - v_base WHERE stock_item_id = v_item.id
+        RETURNING left_qty INTO v_left;
+      SELECT name INTO v_pname FROM public.products WHERE id = v_item.product_id;
+      INSERT INTO public.loose_sale_tracking (
+        kind, order_id, order_item_id, invoice_no, product_id, stock_item_id, product_name, unit,
+        qty_base, pricing_mode, price_tier_id, tier_qty_base, units_sold, unit_price,
+        revenue, cost_per_unit, cost_amount, gross_profit, stock_after, actor, idempotency_key
+      ) VALUES (
+        'SALE', v_order.id, v_oi, v_invoice, v_item.product_id, v_item.id, v_pname, v_item.unit,
+        v_base, CASE WHEN v_tier.id IS NOT NULL THEN 'FIXED' ELSE 'PER_UNIT' END, v_tier.id, v_tier.qty_base,
+        v_qty, COALESCE((v_line->>'base_price')::NUMERIC, 0),
+        v_total, v_item.cost_price, v_cost, round(v_total - v_cost, 2), v_left,
+        NULLIF(trim(COALESCE(p_actor, '')), ''),
+        'LST:' || v_invoice || ':' || v_idx::TEXT
+      );
+    END IF;
+  END LOOP;
+
+  -- Take the stock off and log it (rows are already locked).
+  FOR v_need IN SELECT n.stock_item_id, n.need FROM rnr_sale_need n ORDER BY n.stock_item_id LOOP
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_need.stock_item_id;
+    v_after := v_item.stock_qty - v_need.need;
+    UPDATE public.product_stock_items SET stock_qty = v_after WHERE id = v_item.id;
+    PERFORM public.rnr_log_movement(v_item, 'SALE', v_item.stock_qty, v_after, v_invoice, NULL, p_actor,
+      'SALE:' || v_invoice || ':' || v_item.id::TEXT);
+  END LOOP;
+
+  RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', false);
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- L5c. Stock adjustments (unchanged rules) + a tracking row when loose stock
+-- comes back from a customer against an invoice.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_adjust_stock(
+  p_item_id   UUID,
+  p_type      TEXT,
+  p_qty       NUMERIC,
+  p_reference TEXT DEFAULT NULL,
+  p_notes     TEXT DEFAULT NULL,
+  p_actor     TEXT DEFAULT NULL,
+  p_key       TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_type    TEXT := upper(COALESCE(p_type, ''));
+  v_ref     TEXT := NULLIF(trim(COALESCE(p_reference, '')), '');
+  v_item    public.product_stock_items;
+  v_after   NUMERIC;
+  v_log     public.inventory_logs;
+  v_sold    NUMERIC;
+  v_back    NUMERIC;
+  v_order   UUID;
+  v_t_qty   NUMERIC;
+  v_t_rev   NUMERIC;
+  v_t_cost  NUMERIC;
+  v_rev     NUMERIC;
+  v_cost    NUMERIC;
+  v_pname   TEXT;
+BEGIN
+  IF p_key IS NOT NULL THEN
+    SELECT * INTO v_log FROM public.inventory_logs WHERE idempotency_key = p_key;
+    IF FOUND THEN
+      RETURN jsonb_build_object('movement', to_jsonb(v_log), 'duplicate', true);
+    END IF;
+  END IF;
+  IF v_type NOT IN ('PURCHASE', 'CUSTOMER_RETURN', 'SUPPLIER_RETURN', 'DAMAGE', 'CORRECTION') THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Unknown adjustment type %', p_type;
+  END IF;
+  IF p_qty IS NULL OR p_qty < 0 OR (v_type <> 'CORRECTION' AND p_qty = 0) THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Enter a quantity greater than 0.';
+  END IF;
+
+  SELECT * INTO v_item FROM public.product_stock_items WHERE id = p_item_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Selling option not found; refresh and try again.';
+  END IF;
+  IF v_item.sell_type = 'PACKAGED' AND p_qty <> trunc(p_qty) THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Packs are counted in whole numbers.';
+  END IF;
+
+  IF v_type = 'CUSTOMER_RETURN' AND v_ref IS NOT NULL THEN
+    SELECT id INTO v_order FROM public.orders WHERE invoice_no = v_ref LIMIT 1;
+    IF v_order IS NOT NULL THEN
+      SELECT COALESCE(SUM(CASE WHEN v_item.sell_type = 'LOOSE' AND oi.tier_qty_base IS NOT NULL
+                               THEN oi.quantity * oi.tier_qty_base
+                               WHEN v_item.sell_type = 'LOOSE'
+                               THEN oi.quantity * public.rnr_unit_factor(oi.unit)
+                               ELSE oi.quantity END), 0)
+        INTO v_sold
+      FROM public.order_items oi
+      WHERE oi.order_id = v_order AND oi.stock_item_id = v_item.id;
+      SELECT COALESCE(SUM(quantity), 0) INTO v_back
+      FROM public.inventory_logs
+      WHERE stock_item_id = v_item.id AND movement_type = 'CUSTOMER_RETURN' AND reference_id = v_ref;
+      IF v_sold = 0 THEN
+        RAISE EXCEPTION 'INVALID_ADJUSTMENT: Invoice % did not sell this item.', v_ref;
+      END IF;
+      IF v_back + p_qty > v_sold THEN
+        RAISE EXCEPTION 'INVALID_ADJUSTMENT: Invoice % sold % and % was already returned; this return is too large.',
+          v_ref,
+          public.rnr_fmt_qty(v_sold, v_item.sell_type, v_item.unit),
+          public.rnr_fmt_qty(v_back, v_item.sell_type, v_item.unit);
+      END IF;
+    END IF;
+  END IF;
+
+  v_after := CASE v_type
+    WHEN 'PURCHASE'        THEN v_item.stock_qty + p_qty
+    WHEN 'CUSTOMER_RETURN' THEN v_item.stock_qty + p_qty
+    WHEN 'SUPPLIER_RETURN' THEN v_item.stock_qty - p_qty
+    WHEN 'DAMAGE'          THEN v_item.stock_qty - p_qty
+    ELSE p_qty
+  END;
+  IF v_after < 0 THEN
+    RAISE EXCEPTION 'INSUFFICIENT_STOCK: Only % in stock; cannot take off %.',
+      public.rnr_fmt_qty(v_item.stock_qty, v_item.sell_type, v_item.unit),
+      public.rnr_fmt_qty(p_qty, v_item.sell_type, v_item.unit);
+  END IF;
+  IF v_after = v_item.stock_qty THEN
+    RAISE EXCEPTION 'INVALID_ADJUSTMENT: Nothing to change; the new stock equals the current stock.';
+  END IF;
+
+  UPDATE public.product_stock_items SET stock_qty = v_after WHERE id = v_item.id;
+  v_log := public.rnr_log_movement(v_item, v_type, v_item.stock_qty, v_after, p_reference, p_notes, p_actor, p_key);
+
+  -- Loose stock returned against a tracked sale: record it at that sale's own price and cost.
+  IF v_type = 'CUSTOMER_RETURN' AND v_item.sell_type = 'LOOSE' AND v_order IS NOT NULL THEN
+    SELECT SUM(qty_base), SUM(revenue), SUM(cost_amount)
+      INTO v_t_qty, v_t_rev, v_t_cost
+    FROM public.loose_sale_tracking
+    WHERE invoice_no = v_ref AND stock_item_id = v_item.id AND kind = 'SALE' AND reversed_at IS NULL;
+    IF COALESCE(v_t_qty, 0) > 0 THEN
+      v_rev  := round(v_t_rev  * p_qty / v_t_qty, 2);
+      v_cost := round(v_t_cost * p_qty / v_t_qty, 2);
+      SELECT name INTO v_pname FROM public.products WHERE id = v_item.product_id;
+      INSERT INTO public.loose_sale_tracking (
+        kind, order_id, invoice_no, product_id, stock_item_id, product_name, unit, qty_base,
+        pricing_mode, unit_price, revenue, cost_per_unit, cost_amount, gross_profit, stock_after,
+        actor, idempotency_key
+      ) VALUES (
+        'RETURN', v_order, v_ref, v_item.product_id, v_item.id, v_pname, v_item.unit, -p_qty,
+        v_item.pricing_mode, NULL, -v_rev,
+        CASE WHEN v_t_qty > 0 THEN round(v_t_cost / (v_t_qty / public.rnr_unit_factor(v_item.unit)), 2) ELSE 0 END,
+        -v_cost, round(-v_rev + v_cost, 2), v_after,
+        NULLIF(trim(COALESCE(p_actor, '')), ''),
+        'LSTR:' || v_log.id::TEXT
+      );
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object('movement', to_jsonb(v_log), 'duplicate', false);
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- L5d. Cancel / delete a bill: put back the stock it took (less anything the
+-- customer already returned) and mark its loose tracking rows as reversed.
+-- Runs once per bill; calling it again changes nothing.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_void_sale(
+  p_invoice TEXT,
+  p_actor   TEXT DEFAULT NULL,
+  p_reason  TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_invoice TEXT := NULLIF(trim(COALESCE(p_invoice, '')), '');
+  v_order   public.orders;
+  v_row     RECORD;
+  v_item    public.product_stock_items;
+  v_back    NUMERIC;
+  v_give    NUMERIC;
+  v_after   NUMERIC;
+  v_count   INTEGER := 0;
+BEGIN
+  IF v_invoice IS NULL THEN
+    RAISE EXCEPTION 'INVALID_VOID: invoice number is required';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('rnr_sale:' || v_invoice));
+  SELECT * INTO v_order FROM public.orders WHERE invoice_no = v_invoice LIMIT 1;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('restored', 0, 'found', false);
+  END IF;
+
+  FOR v_row IN
+    SELECT oi.stock_item_id,
+           SUM(CASE WHEN psi.sell_type = 'LOOSE' AND oi.tier_qty_base IS NOT NULL THEN oi.quantity * oi.tier_qty_base
+                    WHEN psi.sell_type = 'LOOSE' THEN oi.quantity * public.rnr_unit_factor(oi.unit)
+                    ELSE oi.quantity END) AS sold
+    FROM public.order_items oi
+    JOIN public.product_stock_items psi ON psi.id = oi.stock_item_id
+    WHERE oi.order_id = v_order.id
+    GROUP BY oi.stock_item_id
+    ORDER BY oi.stock_item_id
+  LOOP
+    -- Already put back by an earlier cancel?
+    PERFORM 1 FROM public.inventory_logs WHERE idempotency_key = 'VOID:' || v_invoice || ':' || v_row.stock_item_id::TEXT;
+    CONTINUE WHEN FOUND;
+    -- Only stock that was actually taken by this bill's sale.
+    PERFORM 1 FROM public.inventory_logs WHERE idempotency_key = 'SALE:' || v_invoice || ':' || v_row.stock_item_id::TEXT;
+    CONTINUE WHEN NOT FOUND;
+
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_row.stock_item_id FOR UPDATE;
+    SELECT COALESCE(SUM(quantity), 0) INTO v_back
+    FROM public.inventory_logs
+    WHERE stock_item_id = v_item.id AND movement_type = 'CUSTOMER_RETURN' AND reference_id = v_invoice;
+    v_give := round(GREATEST(v_row.sold - v_back, 0), 3);
+    IF v_give <= 0 THEN
+      CONTINUE;
+    END IF;
+    v_after := v_item.stock_qty + v_give;
+    UPDATE public.product_stock_items SET stock_qty = v_after WHERE id = v_item.id;
+    PERFORM public.rnr_log_movement(v_item, 'VOID', v_item.stock_qty, v_after, v_invoice,
+      COALESCE(NULLIF(trim(COALESCE(p_reason, '')), ''), 'Bill cancelled'), p_actor,
+      'VOID:' || v_invoice || ':' || v_item.id::TEXT);
+    v_count := v_count + 1;
+  END LOOP;
+
+  UPDATE public.loose_sale_tracking
+     SET reversed_at = NOW(),
+         reversed_by = NULLIF(trim(COALESCE(p_actor, '')), ''),
+         reverse_reason = COALESCE(NULLIF(trim(COALESCE(p_reason, '')), ''), 'Bill cancelled')
+   WHERE invoice_no = v_invoice AND reversed_at IS NULL;
+
+  RETURN jsonb_build_object('restored', v_count, 'found', true);
+END;
+$$;
+
+
+-- ----------------------------------------------------------------------------
+-- L6. Permissions (same model as the rest of the app)
+-- ----------------------------------------------------------------------------
+GRANT ALL ON public.product_price_tiers, public.loose_sale_tracking TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION
+  public.rnr_save_stock_items(UUID, JSONB, TEXT),
+  public.rnr_record_sale(JSONB, JSONB, TEXT),
+  public.rnr_adjust_stock(UUID, TEXT, NUMERIC, TEXT, TEXT, TEXT, TEXT),
+  public.rnr_void_sale(TEXT, TEXT, TEXT)
+TO anon, authenticated;
+
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['product_price_tiers', 'loose_sale_tracking'] LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('DROP POLICY IF EXISTS "Allow all" ON public.%I', t);
+    EXECUTE format('CREATE POLICY "Allow all" ON public.%I FOR ALL TO anon, authenticated USING (true) WITH CHECK (true)', t);
+  END LOOP;
+END $$;
+
+NOTIFY pgrst, 'reload schema';
+
+-- Quick check:
+--   SELECT created_at, invoice_no, product_name, qty_base, revenue, cost_amount, gross_profit, stock_after
+--   FROM loose_sale_tracking ORDER BY created_at DESC LIMIT 20;
+
+
+-- ----------------------------------------------------------------------------
+-- M. A PHOTO FOR EACH VARIANT (same as supabase_migrations/2026-12-16_variant_images.sql)
+-- ----------------------------------------------------------------------------
+-- ============================================================================
+-- AKSHAYA PRODUCTS - A PHOTO FOR EACH VARIANT
+-- 2026-12-16   (run AFTER 2026-12-13_fixed_loose_pricing_tracking.sql)
+--
+-- Run once in Supabase -> SQL Editor -> New query -> paste -> Run.
+-- Safe to run again. ADDITIVE ONLY: nothing is dropped or deleted and no
+-- product, bill, stock or log row is changed.
+--
+-- BEFORE RUNNING ON A DATABASE WITH REAL DATA: take a backup first.
+--
+-- What it adds
+--   M1. product_stock_items.image_url   photo of one package size (or of the loose item)
+--   M2. product_price_tiers.image_url   photo of one fixed loose quantity (100 g, 500 g ...)
+--       Both hold only the public link of the file; the picture itself lives in Storage.
+--   M3. Storage bucket "product-images" (public read). The bucket itself refuses
+--       files over 5 MB and anything that is not JPG / PNG / WEBP.
+--   M4. rnr_save_stock_items: same name and arguments, now also saves image_url
+--       (an older app that does not send image_url leaves the photos as they are).
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- M1 + M2. Photo links on the variant rows (a link, never the picture data)
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.product_stock_items ADD COLUMN IF NOT EXISTS image_url TEXT;
+ALTER TABLE public.product_price_tiers ADD COLUMN IF NOT EXISTS image_url TEXT;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'psi_image_url_is_link') THEN
+    ALTER TABLE public.product_stock_items
+      ADD CONSTRAINT psi_image_url_is_link CHECK (image_url IS NULL OR (length(image_url) <= 2048 AND image_url ~* '^https?://'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ppt_image_url_is_link') THEN
+    ALTER TABLE public.product_price_tiers
+      ADD CONSTRAINT ppt_image_url_is_link CHECK (image_url IS NULL OR (length(image_url) <= 2048 AND image_url ~* '^https?://'));
+  END IF;
+END $$;
+
+
+-- ----------------------------------------------------------------------------
+-- M3. Storage bucket for product photos: 5 MB, JPG / PNG / WEBP only
+-- ----------------------------------------------------------------------------
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('product-images', 'product-images', true, 5242880, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO UPDATE SET
+  public             = true,
+  file_size_limit    = EXCLUDED.file_size_limit,
+  allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+-- Same access model as the rest of the app (the POS uses the public anon key),
+-- limited to this one bucket. Files get a new name on every upload, so no UPDATE.
+DROP POLICY IF EXISTS "rnr product images read" ON storage.objects;
+CREATE POLICY "rnr product images read" ON storage.objects
+  FOR SELECT TO anon, authenticated USING (bucket_id = 'product-images');
+DROP POLICY IF EXISTS "rnr product images upload" ON storage.objects;
+CREATE POLICY "rnr product images upload" ON storage.objects
+  FOR INSERT TO anon, authenticated WITH CHECK (bucket_id = 'product-images');
+DROP POLICY IF EXISTS "rnr product images delete" ON storage.objects;
+CREATE POLICY "rnr product images delete" ON storage.objects
+  FOR DELETE TO anon, authenticated USING (bucket_id = 'product-images');
+
+
+-- ----------------------------------------------------------------------------
+-- M4. Save selling options + fixed prices, now with a photo for each
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_save_stock_items(
+  p_product_id UUID,
+  p_items      JSONB,
+  p_actor      TEXT DEFAULT NULL
+)
+RETURNS SETOF public.product_stock_items
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_el      JSONB;
+  v_tier    JSONB;
+  v_item    public.product_stock_items;
+  v_keep    UUID[] := ARRAY[]::UUID[];
+  v_qtys    NUMERIC[];
+  v_type    TEXT;
+  v_unit    TEXT;
+  v_mode    TEXT;
+  v_open    NUMERIC;
+  v_size    NUMERIC;
+  v_tq      NUMERIC;
+  v_tp      NUMERIC;
+  v_id      UUID;
+BEGIN
+  PERFORM 1 FROM public.products WHERE id = p_product_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PRODUCT_NOT_FOUND: Product % not found', p_product_id;
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'INVALID_OPTIONS: Add the loose stock or at least one package size.';
+  END IF;
+
+  -- Options removed in the form: switch off first (history stays). Refuse while they still hold stock.
+  SELECT COALESCE(array_agg(NULLIF(e->>'id', '')::UUID) FILTER (WHERE NULLIF(e->>'id', '') IS NOT NULL), ARRAY[]::UUID[])
+    INTO v_keep
+  FROM jsonb_array_elements(p_items) e;
+  FOR v_item IN
+    SELECT * FROM public.product_stock_items
+    WHERE product_id = p_product_id AND is_active AND NOT (id = ANY (v_keep))
+    FOR UPDATE
+  LOOP
+    IF v_item.stock_qty > 0 THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: "%" still has stock. Use Adjust Stock to bring it to 0 before removing it.',
+        COALESCE(v_item.label, CASE WHEN v_item.sell_type = 'LOOSE' THEN 'Loose' ELSE trim(to_char(v_item.pack_size, 'FM999999990.###')) || ' ' || v_item.unit || ' pack' END);
+    END IF;
+    UPDATE public.product_stock_items SET is_active = false, barcode = NULL WHERE id = v_item.id;
+  END LOOP;
+
+  FOR v_el IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_type := upper(COALESCE(v_el->>'sell_type', ''));
+    v_unit := lower(COALESCE(v_el->>'unit', ''));
+    v_size := NULLIF(v_el->>'pack_size', '')::NUMERIC;
+    v_open := COALESCE(NULLIF(v_el->>'opening_qty', '')::NUMERIC, 0);
+    v_mode := upper(COALESCE(NULLIF(v_el->>'pricing_mode', ''), 'PER_UNIT'));
+    IF v_type NOT IN ('LOOSE', 'PACKAGED') THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Selling type must be Loose or Packaged.';
+    END IF;
+    IF v_mode NOT IN ('PER_UNIT', 'FIXED') OR (v_mode = 'FIXED' AND v_type <> 'LOOSE') THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Fixed prices are only for loose stock.';
+    END IF;
+    IF public.rnr_unit_factor(v_unit) IS NULL THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Unknown unit "%".', v_unit;
+    END IF;
+    IF v_open < 0 OR COALESCE((v_el->>'selling_price')::NUMERIC, 0) < 0 OR COALESCE((v_el->>'cost_price')::NUMERIC, 0) < 0
+       OR COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0) < 0 THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Quantities and prices cannot be negative.';
+    END IF;
+
+    -- Fixed prices: check them all before saving anything.
+    v_qtys := ARRAY[]::NUMERIC[];
+    IF v_mode = 'FIXED' THEN
+      IF jsonb_typeof(v_el->'price_tiers') IS DISTINCT FROM 'array' OR jsonb_array_length(v_el->'price_tiers') = 0 THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: Enter a price for at least one fixed quantity.';
+      END IF;
+      FOR v_tier IN SELECT * FROM jsonb_array_elements(v_el->'price_tiers') LOOP
+        v_tq := round(NULLIF(v_tier->>'qty_base', '')::NUMERIC, 3);
+        v_tp := round(NULLIF(v_tier->>'price', '')::NUMERIC, 2);
+        IF v_tq IS NULL OR v_tq <= 0 THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: Every fixed quantity must be greater than 0.';
+        END IF;
+        IF v_tp IS NULL OR v_tp <= 0 THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: Every fixed price must be greater than 0.';
+        END IF;
+        IF v_tq = ANY (v_qtys) THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: The same fixed quantity is listed twice.';
+        END IF;
+        v_qtys := v_qtys || v_tq;
+      END LOOP;
+    END IF;
+
+    v_id := NULLIF(v_el->>'id', '')::UUID;
+    IF v_id IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_id AND product_id = p_product_id FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A selling option no longer exists; refresh and try again.';
+      END IF;
+      IF v_item.sell_type <> v_type THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A saved option cannot change between Loose and Packaged; add a new one instead.';
+      END IF;
+      IF v_item.stock_qty > 0 AND public.rnr_unit_measure(v_item.unit) <> public.rnr_unit_measure(v_unit) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: % has stock, so its unit cannot change between weight, volume and count.', COALESCE(v_item.label, v_type);
+      END IF;
+      IF v_type = 'PACKAGED' AND v_item.stock_qty > 0
+         AND (v_item.pack_size IS DISTINCT FROM v_size OR v_item.unit IS DISTINCT FROM v_unit) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A pack size with stock cannot be resized; add a new package size instead.';
+      END IF;
+      UPDATE public.product_stock_items SET
+        unit            = v_unit,
+        pack_size       = CASE WHEN v_type = 'PACKAGED' THEN v_size END,
+        pack_type       = CASE WHEN v_type = 'PACKAGED' THEN NULLIF(v_el->>'pack_type', '') END,
+        label           = NULLIF(trim(COALESCE(v_el->>'label', '')), ''),
+        cost_price      = COALESCE((v_el->>'cost_price')::NUMERIC, 0),
+        selling_price   = COALESCE((v_el->>'selling_price')::NUMERIC, 0),
+        low_stock_qty   = COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0),
+        show_in_billing = COALESCE((v_el->>'show_in_billing')::BOOLEAN, true),
+        sort_order      = COALESCE((v_el->>'sort_order')::INTEGER, sort_order),
+        pricing_mode    = v_mode,
+        -- M: the option's own photo. Left as it is when the caller does not send image_url.
+        image_url       = CASE WHEN v_el ? 'image_url' THEN NULLIF(trim(COALESCE(v_el->>'image_url', '')), '') ELSE image_url END,
+        is_active       = true
+      WHERE id = v_id
+      RETURNING * INTO v_item;
+    ELSE
+      IF v_type = 'PACKAGED' AND v_open <> trunc(v_open) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: Opening packs must be a whole number.';
+      END IF;
+      INSERT INTO public.product_stock_items (
+        product_id, sell_type, unit, pack_size, pack_type, label, stock_qty, low_stock_qty,
+        cost_price, selling_price, show_in_billing, sort_order, pricing_mode, image_url
+      ) VALUES (
+        p_product_id, v_type, v_unit,
+        CASE WHEN v_type = 'PACKAGED' THEN v_size END,
+        CASE WHEN v_type = 'PACKAGED' THEN NULLIF(v_el->>'pack_type', '') END,
+        NULLIF(trim(COALESCE(v_el->>'label', '')), ''),
+        v_open,
+        COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0),
+        COALESCE((v_el->>'cost_price')::NUMERIC, 0),
+        COALESCE((v_el->>'selling_price')::NUMERIC, 0),
+        COALESCE((v_el->>'show_in_billing')::BOOLEAN, true),
+        COALESCE((v_el->>'sort_order')::INTEGER, 0),
+        v_mode,
+        NULLIF(trim(COALESCE(v_el->>'image_url', '')), '')
+      ) RETURNING * INTO v_item;
+      IF v_open > 0 THEN
+        PERFORM public.rnr_log_movement(v_item, 'OPENING', 0, v_open, NULL, 'Opening stock', p_actor, NULL);
+      END IF;
+    END IF;
+
+    -- Fixed price list: upsert the given quantities, switch the rest off (old bills keep their link).
+    IF v_type = 'LOOSE' THEN
+      IF v_mode = 'FIXED' THEN
+        FOR v_tier IN SELECT * FROM jsonb_array_elements(v_el->'price_tiers') LOOP
+          INSERT INTO public.product_price_tiers (stock_item_id, qty_base, price, is_active, image_url)
+          VALUES (v_item.id, round((v_tier->>'qty_base')::NUMERIC, 3), round((v_tier->>'price')::NUMERIC, 2), true,
+                  NULLIF(trim(COALESCE(v_tier->>'image_url', '')), ''))
+          ON CONFLICT (stock_item_id, qty_base)
+          DO UPDATE SET price = EXCLUDED.price, is_active = true, updated_at = NOW(),
+            -- M: each quantity keeps its own photo; untouched when the caller does not send image_url.
+            image_url = CASE WHEN v_tier ? 'image_url' THEN EXCLUDED.image_url ELSE public.product_price_tiers.image_url END;
+        END LOOP;
+      END IF;
+      UPDATE public.product_price_tiers SET is_active = false, updated_at = NOW()
+      WHERE stock_item_id = v_item.id AND is_active AND NOT (qty_base = ANY (v_qtys));
+    END IF;
+  END LOOP;
+
+  RETURN QUERY SELECT * FROM public.product_stock_items WHERE product_id = p_product_id AND is_active ORDER BY sort_order, created_at;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.rnr_save_stock_items(UUID, JSONB, TEXT) TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';
+
+-- Quick check:
+--   SELECT id, sell_type, pack_size, unit, image_url FROM product_stock_items WHERE is_active ORDER BY product_id, sort_order;
+--   SELECT stock_item_id, qty_base, price, image_url FROM product_price_tiers WHERE is_active ORDER BY stock_item_id, qty_base;
+--   SELECT id, public, file_size_limit, allowed_mime_types FROM storage.buckets WHERE id = 'product-images';
+
+
+-- ----------------------------------------------------------------------------
+-- N. QUOTATIONS (same as supabase_migrations/2026-12-18_quotations.sql)
+-- ----------------------------------------------------------------------------
+-- ============================================================================
+-- AKSHAYA PRODUCTS - QUOTATIONS
+-- 2026-12-18   (run AFTER 2026-12-16_variant_images.sql)
+--
+-- Run once in Supabase -> SQL Editor -> New query -> paste -> Run.
+-- Safe to run again. ADDITIVE ONLY: nothing is dropped or deleted and no
+-- product, bill, stock, customer or log row is changed.
+--
+-- BEFORE RUNNING ON A DATABASE WITH REAL DATA: take a backup first.
+--
+-- What it adds
+--   N1. quotation_no_seq      numbers QT00000001, QT00000002 ... (never reused, never duplicated)
+--   N2. quotations            one row per quotation: customer, dates, GST settings, totals, status,
+--                             and, once converted, the invoice it became (converted_order_id / _invoice_no)
+--   N3. quotation_items       the quotation lines (same product / variant / loose size links a bill line has)
+--   N4. rnr_save_quotation    create or edit a quotation. Checks every amount, quantity and date and works
+--                             the totals out itself. NEVER touches stock, bills, credits or analytics.
+--   N5. rnr_convert_quotation turns a quotation into a normal invoice in ONE transaction: locks the
+--                             quotation, refuses a second conversion, saves the bill through the existing
+--                             rnr_record_sale (stock check + deduction, row-locked, idempotent by invoice_no)
+--                             and marks the quotation CONVERTED. If anything fails nothing is saved and no
+--                             stock is taken.
+--   N6. Permissions: the app may READ the quotation tables; it can only WRITE them through N4 / N5.
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- N1 + N2 + N3. Tables
+-- ----------------------------------------------------------------------------
+CREATE SEQUENCE IF NOT EXISTS public.quotation_no_seq START 1;
+
+CREATE TABLE IF NOT EXISTS public.quotations (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  quotation_no        TEXT NOT NULL UNIQUE
+                        DEFAULT ('QT' || lpad(nextval('public.quotation_no_seq')::TEXT, 8, '0')),
+  customer_name       TEXT NOT NULL DEFAULT '',
+  phone               TEXT NOT NULL DEFAULT '',
+  address             TEXT,
+  customer_gstin      TEXT,                                  -- optional
+  quotation_date      DATE NOT NULL DEFAULT CURRENT_DATE,
+  valid_until         DATE NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'OPEN',          -- OPEN | CONVERTED | CANCELLED
+  is_gst              BOOLEAN NOT NULL DEFAULT false,
+  gst_percentage      NUMERIC(5,2) NOT NULL DEFAULT 0,
+  tax_mode            TEXT NOT NULL DEFAULT 'exclusive',     -- exclusive (GST added) | inclusive
+  discount_type       TEXT NOT NULL DEFAULT 'FIXED',         -- FIXED | PERCENT
+  discount_value      NUMERIC(12,2) NOT NULL DEFAULT 0,
+  subtotal            NUMERIC(12,2) NOT NULL DEFAULT 0,
+  discount_amount     NUMERIC(12,2) NOT NULL DEFAULT 0,
+  taxable_amount      NUMERIC(12,2) NOT NULL DEFAULT 0,
+  gst_amount          NUMERIC(12,2) NOT NULL DEFAULT 0,
+  grand_total         NUMERIC(12,2) NOT NULL DEFAULT 0,
+  notes               TEXT,
+  converted_order_id  UUID REFERENCES public.orders(id) ON DELETE SET NULL,
+  converted_invoice_no TEXT,
+  converted_at        TIMESTAMPTZ,
+  created_by          TEXT,
+  updated_by          TEXT,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT quotations_no_format   CHECK (quotation_no ~ '^QT[0-9]{8,}$'),
+  CONSTRAINT quotations_status_ok   CHECK (status IN ('OPEN', 'CONVERTED', 'CANCELLED')),
+  CONSTRAINT quotations_dates_ok    CHECK (valid_until >= quotation_date),
+  CONSTRAINT quotations_gst_ok      CHECK (gst_percentage >= 0 AND gst_percentage <= 28),
+  CONSTRAINT quotations_tax_mode_ok CHECK (tax_mode IN ('exclusive', 'inclusive')),
+  CONSTRAINT quotations_disc_ok     CHECK (discount_type IN ('FIXED', 'PERCENT') AND discount_value >= 0),
+  CONSTRAINT quotations_amounts_ok  CHECK (subtotal >= 0 AND discount_amount >= 0 AND gst_amount >= 0 AND grand_total >= 0),
+  CONSTRAINT quotations_converted_ok CHECK (status <> 'CONVERTED' OR converted_invoice_no IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_quotations_date ON public.quotations (quotation_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_quotations_phone ON public.quotations (phone);
+-- One quotation can become only one invoice, and one invoice comes from at most one quotation.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_quotations_converted_invoice ON public.quotations (converted_invoice_no)
+  WHERE converted_invoice_no IS NOT NULL;
+
+DROP TRIGGER IF EXISTS trg_quotations_updated_at ON public.quotations;
+CREATE TRIGGER trg_quotations_updated_at BEFORE UPDATE ON public.quotations
+  FOR EACH ROW EXECUTE FUNCTION public.refresh_updated_at_column();
+
+CREATE TABLE IF NOT EXISTS public.quotation_items (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  quotation_id   UUID NOT NULL REFERENCES public.quotations(id) ON DELETE CASCADE,
+  line_no        INTEGER NOT NULL,
+  product_id     TEXT,
+  stock_item_id  UUID REFERENCES public.product_stock_items(id) ON DELETE SET NULL,
+  price_tier_id  UUID REFERENCES public.product_price_tiers(id) ON DELETE SET NULL,
+  tier_qty_base  NUMERIC(18,3),
+  sell_type      TEXT,                                       -- LOOSE | PACKAGED | NULL (typed item)
+  name           TEXT NOT NULL,
+  description    TEXT,
+  quantity       NUMERIC(14,3) NOT NULL,
+  unit           TEXT,
+  rate           NUMERIC(12,2) NOT NULL,
+  line_total     NUMERIC(12,2) NOT NULL,
+  image_url      TEXT,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT quotation_items_qty_ok   CHECK (quantity > 0),
+  CONSTRAINT quotation_items_rate_ok  CHECK (rate >= 0 AND line_total >= 0),
+  CONSTRAINT quotation_items_type_ok  CHECK (sell_type IS NULL OR sell_type IN ('LOOSE', 'PACKAGED')),
+  CONSTRAINT quotation_items_image_ok CHECK (image_url IS NULL OR (length(image_url) <= 2048 AND image_url ~* '^https?://')),
+  UNIQUE (quotation_id, line_no)
+);
+CREATE INDEX IF NOT EXISTS idx_quotation_items_q ON public.quotation_items (quotation_id, line_no);
+
+-- ----------------------------------------------------------------------------
+-- N4. Create / edit a quotation (no stock, no bill, no credit, no analytics)
+--   p_quotation: { id?, customer_name, phone, address?, customer_gstin?, quotation_date, valid_until,
+--                  is_gst, gst_percentage, tax_mode, discount_type, discount_value, notes? }
+--   p_items    : [{ product_id?, stock_item_id?, price_tier_id?, tier_qty_base?, sell_type?, name,
+--                   description?, quantity, unit?, rate, image_url? }]
+--   Totals are worked out HERE (same rules as the billing panel), never taken from the browser.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_save_quotation(
+  p_quotation JSONB,
+  p_items JSONB,
+  p_actor TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_id        UUID := NULLIF(p_quotation->>'id', '')::UUID;
+  v_q         public.quotations;
+  v_line      JSONB;
+  v_idx       INTEGER := 0;
+  v_qty       NUMERIC;
+  v_rate      NUMERIC;
+  v_name      TEXT;
+  v_phone     TEXT := regexp_replace(COALESCE(p_quotation->>'phone', ''), '\D', '', 'g');
+  v_date      DATE;
+  v_valid     DATE;
+  v_is_gst    BOOLEAN := COALESCE((p_quotation->>'is_gst')::BOOLEAN, false);
+  v_rate_gst  NUMERIC := COALESCE(NULLIF(p_quotation->>'gst_percentage', '')::NUMERIC, 0);
+  v_mode      TEXT := lower(COALESCE(NULLIF(p_quotation->>'tax_mode', ''), 'exclusive'));
+  v_dtype     TEXT := upper(COALESCE(NULLIF(p_quotation->>'discount_type', ''), 'FIXED'));
+  v_dvalue    NUMERIC := COALESCE(NULLIF(p_quotation->>'discount_value', '')::NUMERIC, 0);
+  v_sub       NUMERIC := 0;
+  v_disc      NUMERIC := 0;
+  v_net       NUMERIC;
+  v_taxable   NUMERIC;
+  v_gst       NUMERIC := 0;
+  v_grand     NUMERIC;
+  v_item      public.product_stock_items;
+  v_tier      public.product_price_tiers;
+  v_img       TEXT;
+BEGIN
+  -- Header checks
+  BEGIN
+    v_date  := COALESCE(NULLIF(p_quotation->>'quotation_date', '')::DATE, CURRENT_DATE);
+    v_valid := COALESCE(NULLIF(p_quotation->>'valid_until', '')::DATE, v_date + 30);
+  EXCEPTION WHEN others THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation date or valid-until date is not a real date.';
+  END;
+  IF v_valid < v_date THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Valid Until cannot be before the quotation date.';
+  END IF;
+  IF v_date > CURRENT_DATE + 1 OR v_date < CURRENT_DATE - 3650 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation date must be today or a past date.';
+  END IF;
+  IF v_valid > v_date + 366 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Valid Until can be at most one year after the quotation date.';
+  END IF;
+  IF length(v_phone) NOT IN (0, 10) THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The mobile number must have 10 digits (or be left empty).';
+  END IF;
+  IF length(COALESCE(p_quotation->>'customer_name', '')) > 120 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The customer name is too long.';
+  END IF;
+  IF length(COALESCE(p_quotation->>'customer_gstin', '')) > 20 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The GSTIN is too long.';
+  END IF;
+  IF v_mode NOT IN ('exclusive', 'inclusive') THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Unknown GST mode "%".', v_mode;
+  END IF;
+  IF v_is_gst AND (v_rate_gst <= 0 OR v_rate_gst > 28) THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The GST rate must be between 0 and 28%%.';
+  END IF;
+  IF NOT v_is_gst THEN v_rate_gst := 0; END IF;
+  IF v_dtype NOT IN ('FIXED', 'PERCENT') OR v_dvalue < 0 OR (v_dtype = 'PERCENT' AND v_dvalue > 100) THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The discount is not valid.';
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Add at least one item to the quotation.';
+  END IF;
+  IF jsonb_array_length(p_items) > 500 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: A quotation can have at most 500 lines.';
+  END IF;
+
+  -- Line checks + subtotal
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_name := trim(COALESCE(v_line->>'name', ''));
+    BEGIN
+      v_qty  := COALESCE(NULLIF(v_line->>'quantity', '')::NUMERIC, 0);
+      v_rate := COALESCE(NULLIF(v_line->>'rate', '')::NUMERIC, -1);
+    EXCEPTION WHEN others THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" has a quantity or rate that is not a number.', COALESCE(NULLIF(v_name, ''), 'An item');
+    END;
+    IF v_name = '' THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: Every line needs an item name.';
+    END IF;
+    IF v_qty <= 0 OR v_qty > 1000000 THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" needs a quantity greater than 0.', v_name;
+    END IF;
+    IF v_rate < 0 OR v_rate > 99999999.99 THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" needs a rate of 0 or more.', v_name;
+    END IF;
+    IF (NULLIF(v_line->>'price_tier_id', '') IS NOT NULL OR upper(COALESCE(v_line->>'sell_type', '')) = 'PACKAGED')
+       AND v_qty <> trunc(v_qty) THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" is sold in whole units; use a whole number.', v_name;
+    END IF;
+    v_sub := v_sub + v_qty * v_rate;
+  END LOOP;
+  v_sub := round(v_sub, 2);
+  IF v_sub > 99999999.99 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation total is too large.';
+  END IF;
+
+  -- Totals: discount before GST; GST added (exclusive) or already inside the prices (inclusive).
+  v_disc := CASE WHEN v_dtype = 'PERCENT' THEN round(v_sub * v_dvalue / 100, 2) ELSE round(v_dvalue, 2) END;
+  v_disc := LEAST(v_sub, GREATEST(0, v_disc));
+  v_net := round(v_sub - v_disc, 2);
+  v_taxable := v_net;
+  IF v_is_gst AND v_rate_gst > 0 AND v_net > 0 THEN
+    IF v_mode = 'inclusive' THEN
+      v_taxable := round(round(v_net * 100) / (1 + v_rate_gst / 100)) / 100;
+      v_gst := round(v_net - v_taxable, 2);
+    ELSE
+      v_gst := round(v_net * v_rate_gst / 100, 2);
+    END IF;
+  END IF;
+  v_grand := CASE WHEN v_mode = 'exclusive' THEN v_net + v_gst ELSE v_net END;
+
+  IF v_id IS NULL THEN
+    INSERT INTO public.quotations (
+      customer_name, phone, address, customer_gstin, quotation_date, valid_until, status,
+      is_gst, gst_percentage, tax_mode, discount_type, discount_value,
+      subtotal, discount_amount, taxable_amount, gst_amount, grand_total, notes, created_by, updated_by
+    ) VALUES (
+      trim(COALESCE(p_quotation->>'customer_name', '')), v_phone,
+      NULLIF(trim(COALESCE(p_quotation->>'address', '')), ''),
+      NULLIF(upper(trim(COALESCE(p_quotation->>'customer_gstin', ''))), ''),
+      v_date, v_valid, 'OPEN',
+      v_is_gst, v_rate_gst, v_mode, v_dtype, v_dvalue,
+      v_sub, v_disc, v_taxable, v_gst, v_grand,
+      NULLIF(left(trim(COALESCE(p_quotation->>'notes', '')), 2000), ''),
+      NULLIF(trim(COALESCE(p_actor, '')), ''), NULLIF(trim(COALESCE(p_actor, '')), '')
+    ) RETURNING * INTO v_q;
+  ELSE
+    -- Edit in place: the number stays; a converted or cancelled quotation is locked.
+    SELECT * INTO v_q FROM public.quotations WHERE id = v_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: This quotation no longer exists.';
+    END IF;
+    IF v_q.status <> 'OPEN' THEN
+      RAISE EXCEPTION 'QUOTATION_LOCKED: % is % and can no longer be edited.', v_q.quotation_no, lower(v_q.status);
+    END IF;
+    UPDATE public.quotations SET
+      customer_name = trim(COALESCE(p_quotation->>'customer_name', '')),
+      phone = v_phone,
+      address = NULLIF(trim(COALESCE(p_quotation->>'address', '')), ''),
+      customer_gstin = NULLIF(upper(trim(COALESCE(p_quotation->>'customer_gstin', ''))), ''),
+      quotation_date = v_date,
+      valid_until = v_valid,
+      is_gst = v_is_gst, gst_percentage = v_rate_gst, tax_mode = v_mode,
+      discount_type = v_dtype, discount_value = v_dvalue,
+      subtotal = v_sub, discount_amount = v_disc, taxable_amount = v_taxable, gst_amount = v_gst, grand_total = v_grand,
+      notes = NULLIF(left(trim(COALESCE(p_quotation->>'notes', '')), 2000), ''),
+      updated_by = NULLIF(trim(COALESCE(p_actor, '')), '')
+    WHERE id = v_id
+    RETURNING * INTO v_q;
+    DELETE FROM public.quotation_items WHERE quotation_id = v_id;
+  END IF;
+
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_idx := v_idx + 1;
+    v_qty := (v_line->>'quantity')::NUMERIC;
+    v_rate := round((v_line->>'rate')::NUMERIC, 2);
+    v_item := NULL;
+    v_tier := NULL;
+    -- Links are kept only when they still point at real inventory rows.
+    IF NULLIF(v_line->>'stock_item_id', '') IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = (v_line->>'stock_item_id')::UUID;
+    END IF;
+    IF v_item.id IS NOT NULL AND NULLIF(v_line->>'price_tier_id', '') IS NOT NULL THEN
+      SELECT * INTO v_tier FROM public.product_price_tiers
+      WHERE id = (v_line->>'price_tier_id')::UUID AND stock_item_id = v_item.id;
+    END IF;
+    v_img := NULLIF(trim(COALESCE(v_line->>'image_url', '')), '');
+    IF v_img IS NOT NULL AND (length(v_img) > 2048 OR v_img !~* '^https?://') THEN v_img := NULL; END IF;
+    INSERT INTO public.quotation_items (
+      quotation_id, line_no, product_id, stock_item_id, price_tier_id, tier_qty_base, sell_type,
+      name, description, quantity, unit, rate, line_total, image_url
+    ) VALUES (
+      v_q.id, v_idx,
+      COALESCE(v_item.product_id::TEXT, NULLIF(v_line->>'product_id', '')),
+      v_item.id, v_tier.id, v_tier.qty_base,
+      CASE WHEN v_item.id IS NOT NULL THEN v_item.sell_type ELSE NULL END,
+      left(trim(v_line->>'name'), 200),
+      NULLIF(left(trim(COALESCE(v_line->>'description', '')), 500), ''),
+      v_qty,
+      NULLIF(left(trim(COALESCE(v_line->>'unit', '')), 20), ''),
+      v_rate, round(v_qty * v_rate, 2), v_img
+    );
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'quotation', to_jsonb(v_q),
+    'items', COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY i.line_no) FROM public.quotation_items i WHERE i.quotation_id = v_q.id), '[]'::jsonb)
+  );
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- N5. Convert a quotation into a normal (tax) invoice, all-or-nothing
+--   p_order / p_items / p_actor: exactly what the app sends to rnr_record_sale for a bill.
+--   Stock is checked and taken ONLY here, once. A second click (or a retry) never converts twice.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_convert_quotation(
+  p_quotation_id UUID,
+  p_order JSONB,
+  p_items JSONB,
+  p_actor TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_q     public.quotations;
+  v_sale  JSONB;
+  v_order public.orders;
+BEGIN
+  -- Lock the quotation: two clicks / two counters wait here, one after the other.
+  SELECT * INTO v_q FROM public.quotations WHERE id = p_quotation_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: This quotation no longer exists.';
+  END IF;
+  IF v_q.status = 'CONVERTED' THEN
+    SELECT * INTO v_order FROM public.orders WHERE invoice_no = v_q.converted_invoice_no LIMIT 1;
+    RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', true,
+      'already_converted', true, 'quotation', to_jsonb(v_q));
+  END IF;
+  IF v_q.status <> 'OPEN' THEN
+    RAISE EXCEPTION 'QUOTATION_LOCKED: % is % and cannot be converted.', v_q.quotation_no, lower(v_q.status);
+  END IF;
+
+  -- The normal bill path: validates every line, checks stock (row-locked) and takes it off once.
+  -- Any error here rolls back the whole call, so the quotation stays OPEN and no stock moves.
+  v_sale := public.rnr_record_sale(
+    p_order || jsonb_build_object(
+      'split_details', COALESCE(p_order->'split_details', '{}'::jsonb) || jsonb_build_object('quotation_no', v_q.quotation_no, 'quotation_id', v_q.id)
+    ),
+    p_items,
+    p_actor
+  );
+  v_order := jsonb_populate_record(NULL::public.orders, v_sale->'order');
+
+  UPDATE public.quotations SET
+    status = 'CONVERTED',
+    converted_order_id = v_order.id,
+    converted_invoice_no = v_order.invoice_no,
+    converted_at = NOW(),
+    updated_by = NULLIF(trim(COALESCE(p_actor, '')), '')
+  WHERE id = v_q.id
+  RETURNING * INTO v_q;
+
+  RETURN v_sale || jsonb_build_object('quotation', to_jsonb(v_q), 'already_converted', false);
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- N6. Permissions: read for the app; writes only through the two functions above
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.quotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.quotation_items ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.quotations, public.quotation_items FROM anon, authenticated;
+GRANT SELECT ON public.quotations, public.quotation_items TO anon, authenticated;
+DROP POLICY IF EXISTS "Read quotations" ON public.quotations;
+CREATE POLICY "Read quotations" ON public.quotations FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "Read quotation items" ON public.quotation_items;
+CREATE POLICY "Read quotation items" ON public.quotation_items FOR SELECT TO anon, authenticated USING (true);
+REVOKE ALL ON SEQUENCE public.quotation_no_seq FROM anon, authenticated;
+REVOKE ALL ON FUNCTION public.rnr_save_quotation(JSONB, JSONB, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.rnr_convert_quotation(UUID, JSONB, JSONB, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rnr_save_quotation(JSONB, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_convert_quotation(UUID, JSONB, JSONB, TEXT) TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';
+
+-- Quick check:
+--   SELECT quotation_no, customer_name, quotation_date, valid_until, grand_total, status, converted_invoice_no
+--   FROM quotations ORDER BY created_at DESC;
+
+
+-- ============================================================================
+-- O. COUPONS THAT FOLLOW THEIR SETTINGS + COUPONS ON QUOTATIONS (2026-12-19)
+--   Same as supabase_migrations/2026-12-19_coupons_quotations.sql
+-- ============================================================================
+-- ============================================================================
+-- Akshaya Products POS: coupons that work by their own settings + coupons on quotations
+-- 2026-12-19. Run ONCE in the Supabase SQL editor, AFTER a backup. Additive and safe to re-run:
+-- no table is dropped, no existing row is changed or deleted.
+--
+--   O1. quotations: 3 new columns  coupon_code, coupon_percentage, coupon_discount
+--   O2. coupon_redemptions: one row per invoice that used a coupon (stops double counting)
+--   O3. rnr_coupon_problem():   the coupon rules in one place (active, expiry in India time,
+--                               usage limit, "sent only" numbers, minimum order)
+--   O4. rnr_coupon_check():     read-only check for the billing / quotation screens
+--   O5. rnr_redeem_coupon_for_order(): checks again + counts one use, row-locked
+--   O6. rnr_record_sale_with_coupon(): bill + stock + coupon use in ONE transaction
+--   O7. rnr_save_quotation():   now saves the coupon (never counts a use)
+--   O8. rnr_convert_quotation(): now counts the coupon once, in the same transaction
+-- Saving or editing a quotation NEVER uses up a coupon. Only a saved invoice does, once.
+-- ============================================================================
+
+-- O1 --------------------------------------------------------------------------
+ALTER TABLE public.quotations ADD COLUMN IF NOT EXISTS coupon_code TEXT;
+ALTER TABLE public.quotations ADD COLUMN IF NOT EXISTS coupon_percentage NUMERIC(5,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.quotations ADD COLUMN IF NOT EXISTS coupon_discount NUMERIC(12,2) NOT NULL DEFAULT 0;
+
+-- O2 --------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.coupon_redemptions (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  coupon_id    BIGINT REFERENCES public.coupons(id) ON DELETE SET NULL,
+  code         TEXT NOT NULL,
+  ref          TEXT NOT NULL UNIQUE,          -- 'SALE:<invoice no>' or 'ADV:<advance order id>'
+  invoice_no   TEXT,
+  order_id     UUID,
+  quotation_id UUID,
+  phone        TEXT,
+  subtotal     NUMERIC(12,2) NOT NULL DEFAULT 0,
+  discount     NUMERIC(12,2) NOT NULL DEFAULT 0,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon ON public.coupon_redemptions (coupon_id, created_at DESC);
+ALTER TABLE public.coupon_redemptions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.coupon_redemptions FROM anon, authenticated;
+GRANT SELECT ON public.coupon_redemptions TO anon, authenticated;
+DROP POLICY IF EXISTS "Read coupon redemptions" ON public.coupon_redemptions;
+CREATE POLICY "Read coupon redemptions" ON public.coupon_redemptions FOR SELECT TO anon, authenticated USING (true);
+
+-- O3 --------------------------------------------------------------------------
+-- NULL = the coupon can be used; otherwise the reason it cannot, in plain words.
+CREATE OR REPLACE FUNCTION public.rnr_coupon_problem(p_c public.coupons, p_subtotal NUMERIC, p_phone TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+SET search_path = public
+AS $$
+DECLARE
+  v_today DATE := (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE;   -- the shop's date, not UTC
+  v_phone TEXT := right(regexp_replace(COALESCE(p_phone, ''), '\D', '', 'g'), 10);
+BEGIN
+  IF p_c.id IS NULL THEN
+    RETURN 'This coupon code does not exist.';
+  END IF;
+  IF NOT COALESCE(p_c.is_active, false) THEN
+    RETURN 'This coupon is turned off.';
+  END IF;
+  -- Valid for the whole expiry day (India time).
+  IF p_c.expiry_date IS NOT NULL AND v_today > p_c.expiry_date THEN
+    RETURN 'This coupon expired on ' || to_char(p_c.expiry_date, 'DD Mon YYYY') || '.';
+  END IF;
+  IF COALESCE(p_c.usage_limit, 0) > 0 AND COALESCE(p_c.usage_count, 0) >= p_c.usage_limit THEN
+    RETURN 'This coupon is used up (' || p_c.usage_count || ' of ' || p_c.usage_limit || ' uses).';
+  END IF;
+  IF COALESCE(p_c.sent_only, false) THEN
+    IF v_phone = '' THEN
+      RETURN 'Enter the customer mobile number: this coupon works only for the numbers it was sent to.';
+    END IF;
+    IF NOT (v_phone = ANY (COALESCE(p_c.sent_phones, '{}'::TEXT[]))) THEN
+      RETURN 'This coupon was not sent to this mobile number.';
+    END IF;
+  END IF;
+  IF COALESCE(p_c.min_order_value, 0) > 0 AND COALESCE(p_subtotal, 0) < p_c.min_order_value THEN
+    RETURN 'Minimum order is ₹' || to_char(p_c.min_order_value, 'FM999999990.00')
+      || ' (this bill is ₹' || to_char(COALESCE(p_subtotal, 0), 'FM999999990.00') || ').';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+-- O4 --------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_coupon_check(p_code TEXT, p_subtotal NUMERIC, p_phone TEXT DEFAULT NULL)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_c public.coupons;
+  v_problem TEXT;
+BEGIN
+  SELECT * INTO v_c FROM public.coupons WHERE upper(code) = upper(trim(COALESCE(p_code, '')));
+  v_problem := public.rnr_coupon_problem(v_c, p_subtotal, p_phone);
+  IF v_problem IS NOT NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', v_problem);
+  END IF;
+  RETURN jsonb_build_object(
+    'ok', true, 'code', v_c.code, 'percentage', v_c.percentage,
+    'min_order_value', v_c.min_order_value,
+    'discount', round(COALESCE(p_subtotal, 0) * v_c.percentage / 100, 2)
+  );
+END;
+$$;
+
+-- O5 --------------------------------------------------------------------------
+-- Called inside the sale / conversion transaction. Locks the coupon row, checks every rule again,
+-- refuses a wrong discount amount, and counts exactly one use per invoice (a retry adds nothing).
+CREATE OR REPLACE FUNCTION public.rnr_redeem_coupon_for_order(p_order JSONB, p_saved public.orders, p_quotation_id UUID DEFAULT NULL)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_code     TEXT := NULLIF(upper(trim(COALESCE(p_order->>'coupon_code', ''))), '');
+  v_ref      TEXT;
+  v_c        public.coupons;
+  v_problem  TEXT;
+  v_subtotal NUMERIC := COALESCE(NULLIF(p_order->>'subtotal', '')::NUMERIC, 0);
+  v_given    NUMERIC := COALESCE(NULLIF(p_order->'split_details'->>'coupon_discount', '')::NUMERIC, 0);
+  v_expected NUMERIC;
+BEGIN
+  IF v_code IS NULL THEN
+    RETURN jsonb_build_object('redeemed', false);
+  END IF;
+  v_ref := 'SALE:' || p_saved.invoice_no;
+  IF EXISTS (SELECT 1 FROM public.coupon_redemptions WHERE ref = v_ref) THEN
+    RETURN jsonb_build_object('redeemed', true, 'duplicate', true);
+  END IF;
+  SELECT * INTO v_c FROM public.coupons WHERE upper(code) = v_code FOR UPDATE;
+  v_problem := public.rnr_coupon_problem(v_c, v_subtotal, p_order->>'phone');
+  IF v_problem IS NOT NULL THEN
+    RAISE EXCEPTION 'COUPON_INVALID: %: %', v_code, v_problem;
+  END IF;
+  v_expected := round(v_subtotal * v_c.percentage / 100, 2);
+  IF abs(v_given - v_expected) > 0.01 THEN
+    RAISE EXCEPTION 'COUPON_INVALID: % gives ₹% on this bill (% of ₹%), not ₹%. Apply the coupon again.',
+      v_code, to_char(v_expected, 'FM999999990.00'), trim_scale(v_c.percentage) || '%', to_char(v_subtotal, 'FM999999990.00'), to_char(v_given, 'FM999999990.00');
+  END IF;
+  INSERT INTO public.coupon_redemptions (coupon_id, code, ref, invoice_no, order_id, quotation_id, phone, subtotal, discount)
+  VALUES (v_c.id, v_c.code, v_ref, p_saved.invoice_no, p_saved.id, p_quotation_id,
+          NULLIF(right(regexp_replace(COALESCE(p_order->>'phone', ''), '\D', '', 'g'), 10), ''), v_subtotal, v_expected);
+  UPDATE public.coupons SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = v_c.id;
+  RETURN jsonb_build_object('redeemed', true, 'duplicate', false, 'code', v_c.code, 'discount', v_expected);
+END;
+$$;
+
+-- O6 --------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_record_sale_with_coupon(p_order JSONB, p_items JSONB, p_actor TEXT DEFAULT NULL)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_sale   JSONB;
+  v_order  public.orders;
+  v_redeem JSONB := jsonb_build_object('redeemed', false);
+BEGIN
+  v_sale := public.rnr_record_sale(p_order, p_items, p_actor);
+  IF NOT COALESCE((v_sale->>'duplicate')::BOOLEAN, false) THEN
+    v_order := jsonb_populate_record(NULL::public.orders, v_sale->'order');
+    -- Raises if the coupon is not valid: the bill and its stock movement are undone with it.
+    v_redeem := public.rnr_redeem_coupon_for_order(p_order, v_order, NULL);
+  END IF;
+  RETURN v_sale || jsonb_build_object('coupon', v_redeem);
+END;
+$$;
+
+-- O7 --------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_save_quotation(
+  p_quotation JSONB,
+  p_items JSONB,
+  p_actor TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_id        UUID := NULLIF(p_quotation->>'id', '')::UUID;
+  v_q         public.quotations;
+  v_line      JSONB;
+  v_idx       INTEGER := 0;
+  v_qty       NUMERIC;
+  v_rate      NUMERIC;
+  v_name      TEXT;
+  v_phone     TEXT := regexp_replace(COALESCE(p_quotation->>'phone', ''), '\D', '', 'g');
+  v_date      DATE;
+  v_valid     DATE;
+  v_is_gst    BOOLEAN := COALESCE((p_quotation->>'is_gst')::BOOLEAN, false);
+  v_rate_gst  NUMERIC := COALESCE(NULLIF(p_quotation->>'gst_percentage', '')::NUMERIC, 0);
+  v_mode      TEXT := lower(COALESCE(NULLIF(p_quotation->>'tax_mode', ''), 'exclusive'));
+  v_dtype     TEXT := upper(COALESCE(NULLIF(p_quotation->>'discount_type', ''), 'FIXED'));
+  v_dvalue    NUMERIC := COALESCE(NULLIF(p_quotation->>'discount_value', '')::NUMERIC, 0);
+  v_sub       NUMERIC := 0;
+  v_disc      NUMERIC := 0;
+  v_net       NUMERIC;
+  v_taxable   NUMERIC;
+  v_gst       NUMERIC := 0;
+  v_grand     NUMERIC;
+  v_item      public.product_stock_items;
+  v_tier      public.product_price_tiers;
+  v_img       TEXT;
+  v_ccode     TEXT := NULLIF(upper(trim(COALESCE(p_quotation->>'coupon_code', ''))), '');
+  v_coupon    public.coupons;
+  v_cpct      NUMERIC := 0;
+  v_cdisc     NUMERIC := 0;
+  v_old_code  TEXT;
+  v_old_pct   NUMERIC;
+  v_problem   TEXT;
+BEGIN
+  -- Header checks
+  BEGIN
+    v_date  := COALESCE(NULLIF(p_quotation->>'quotation_date', '')::DATE, CURRENT_DATE);
+    v_valid := COALESCE(NULLIF(p_quotation->>'valid_until', '')::DATE, v_date + 30);
+  EXCEPTION WHEN others THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation date or valid-until date is not a real date.';
+  END;
+  IF v_valid < v_date THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Valid Until cannot be before the quotation date.';
+  END IF;
+  IF v_date > CURRENT_DATE + 1 OR v_date < CURRENT_DATE - 3650 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation date must be today or a past date.';
+  END IF;
+  IF v_valid > v_date + 366 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Valid Until can be at most one year after the quotation date.';
+  END IF;
+  IF length(v_phone) NOT IN (0, 10) THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The mobile number must have 10 digits (or be left empty).';
+  END IF;
+  IF length(COALESCE(p_quotation->>'customer_name', '')) > 120 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The customer name is too long.';
+  END IF;
+  IF length(COALESCE(p_quotation->>'customer_gstin', '')) > 20 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The GSTIN is too long.';
+  END IF;
+  IF v_mode NOT IN ('exclusive', 'inclusive') THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Unknown GST mode "%".', v_mode;
+  END IF;
+  IF v_is_gst AND (v_rate_gst <= 0 OR v_rate_gst > 28) THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The GST rate must be between 0 and 28%%.';
+  END IF;
+  IF NOT v_is_gst THEN v_rate_gst := 0; END IF;
+  IF v_dtype NOT IN ('FIXED', 'PERCENT') OR v_dvalue < 0 OR (v_dtype = 'PERCENT' AND v_dvalue > 100) THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The discount is not valid.';
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Add at least one item to the quotation.';
+  END IF;
+  IF jsonb_array_length(p_items) > 500 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: A quotation can have at most 500 lines.';
+  END IF;
+
+  -- Line checks + subtotal
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_name := trim(COALESCE(v_line->>'name', ''));
+    BEGIN
+      v_qty  := COALESCE(NULLIF(v_line->>'quantity', '')::NUMERIC, 0);
+      v_rate := COALESCE(NULLIF(v_line->>'rate', '')::NUMERIC, -1);
+    EXCEPTION WHEN others THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" has a quantity or rate that is not a number.', COALESCE(NULLIF(v_name, ''), 'An item');
+    END;
+    IF v_name = '' THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: Every line needs an item name.';
+    END IF;
+    IF v_qty <= 0 OR v_qty > 1000000 THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" needs a quantity greater than 0.', v_name;
+    END IF;
+    IF v_rate < 0 OR v_rate > 99999999.99 THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" needs a rate of 0 or more.', v_name;
+    END IF;
+    IF (NULLIF(v_line->>'price_tier_id', '') IS NOT NULL OR upper(COALESCE(v_line->>'sell_type', '')) = 'PACKAGED')
+       AND v_qty <> trunc(v_qty) THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" is sold in whole units; use a whole number.', v_name;
+    END IF;
+    v_sub := v_sub + v_qty * v_rate;
+  END LOOP;
+  v_sub := round(v_sub, 2);
+  IF v_sub > 99999999.99 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation total is too large.';
+  END IF;
+
+  -- Totals: discount before GST; GST added (exclusive) or already inside the prices (inclusive).
+  v_disc := CASE WHEN v_dtype = 'PERCENT' THEN round(v_sub * v_dvalue / 100, 2) ELSE round(v_dvalue, 2) END;
+  v_disc := LEAST(v_sub, GREATEST(0, v_disc));
+
+  -- Coupon (optional): checked against the coupon's own rules, never counted as used here.
+  -- Usage is recorded only when the quotation is converted into an invoice.
+  IF v_ccode IS NOT NULL THEN
+    IF v_id IS NOT NULL THEN
+      SELECT upper(coupon_code), coupon_percentage INTO v_old_code, v_old_pct FROM public.quotations WHERE id = v_id;
+    END IF;
+    SELECT * INTO v_coupon FROM public.coupons WHERE upper(code) = v_ccode;
+    IF v_old_code IS NOT DISTINCT FROM v_ccode AND v_old_pct > 0 THEN
+      -- Same coupon as when it was saved: keep its rate; expiry and usage are checked again at conversion.
+      v_cpct := v_old_pct;
+      IF v_coupon.id IS NOT NULL AND COALESCE(v_coupon.min_order_value, 0) > 0 AND v_sub < v_coupon.min_order_value THEN
+        RAISE EXCEPTION 'COUPON_INVALID: % needs a minimum order of ₹%. Remove the coupon or add items.', v_ccode, to_char(v_coupon.min_order_value, 'FM999999990.00');
+      END IF;
+    ELSE
+      v_problem := public.rnr_coupon_problem(v_coupon, v_sub, v_phone);
+      IF v_problem IS NOT NULL THEN
+        RAISE EXCEPTION 'COUPON_INVALID: %: %', v_ccode, v_problem;
+      END IF;
+      v_cpct := v_coupon.percentage;
+    END IF;
+    v_cdisc := round(v_sub * v_cpct / 100, 2);
+    v_disc := LEAST(v_sub, v_disc + v_cdisc);
+  END IF;
+  v_net := round(v_sub - v_disc, 2);
+  v_taxable := v_net;
+  IF v_is_gst AND v_rate_gst > 0 AND v_net > 0 THEN
+    IF v_mode = 'inclusive' THEN
+      v_taxable := round(round(v_net * 100) / (1 + v_rate_gst / 100)) / 100;
+      v_gst := round(v_net - v_taxable, 2);
+    ELSE
+      v_gst := round(v_net * v_rate_gst / 100, 2);
+    END IF;
+  END IF;
+  v_grand := CASE WHEN v_mode = 'exclusive' THEN v_net + v_gst ELSE v_net END;
+
+  IF v_id IS NULL THEN
+    INSERT INTO public.quotations (
+      customer_name, phone, address, customer_gstin, quotation_date, valid_until, status,
+      is_gst, gst_percentage, tax_mode, discount_type, discount_value,
+      subtotal, discount_amount, taxable_amount, gst_amount, grand_total, notes, created_by, updated_by,
+      coupon_code, coupon_percentage, coupon_discount
+    ) VALUES (
+      trim(COALESCE(p_quotation->>'customer_name', '')), v_phone,
+      NULLIF(trim(COALESCE(p_quotation->>'address', '')), ''),
+      NULLIF(upper(trim(COALESCE(p_quotation->>'customer_gstin', ''))), ''),
+      v_date, v_valid, 'OPEN',
+      v_is_gst, v_rate_gst, v_mode, v_dtype, v_dvalue,
+      v_sub, v_disc, v_taxable, v_gst, v_grand,
+      NULLIF(left(trim(COALESCE(p_quotation->>'notes', '')), 2000), ''),
+      NULLIF(trim(COALESCE(p_actor, '')), ''), NULLIF(trim(COALESCE(p_actor, '')), ''),
+      v_ccode, v_cpct, v_cdisc
+    ) RETURNING * INTO v_q;
+  ELSE
+    -- Edit in place: the number stays; a converted or cancelled quotation is locked.
+    SELECT * INTO v_q FROM public.quotations WHERE id = v_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: This quotation no longer exists.';
+    END IF;
+    IF v_q.status <> 'OPEN' THEN
+      RAISE EXCEPTION 'QUOTATION_LOCKED: % is % and can no longer be edited.', v_q.quotation_no, lower(v_q.status);
+    END IF;
+    UPDATE public.quotations SET
+      customer_name = trim(COALESCE(p_quotation->>'customer_name', '')),
+      phone = v_phone,
+      address = NULLIF(trim(COALESCE(p_quotation->>'address', '')), ''),
+      customer_gstin = NULLIF(upper(trim(COALESCE(p_quotation->>'customer_gstin', ''))), ''),
+      quotation_date = v_date,
+      valid_until = v_valid,
+      is_gst = v_is_gst, gst_percentage = v_rate_gst, tax_mode = v_mode,
+      discount_type = v_dtype, discount_value = v_dvalue,
+      subtotal = v_sub, discount_amount = v_disc, taxable_amount = v_taxable, gst_amount = v_gst, grand_total = v_grand,
+      notes = NULLIF(left(trim(COALESCE(p_quotation->>'notes', '')), 2000), ''),
+      updated_by = NULLIF(trim(COALESCE(p_actor, '')), ''),
+      coupon_code = v_ccode, coupon_percentage = v_cpct, coupon_discount = v_cdisc
+    WHERE id = v_id
+    RETURNING * INTO v_q;
+    DELETE FROM public.quotation_items WHERE quotation_id = v_id;
+  END IF;
+
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_idx := v_idx + 1;
+    v_qty := (v_line->>'quantity')::NUMERIC;
+    v_rate := round((v_line->>'rate')::NUMERIC, 2);
+    v_item := NULL;
+    v_tier := NULL;
+    -- Links are kept only when they still point at real inventory rows.
+    IF NULLIF(v_line->>'stock_item_id', '') IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = (v_line->>'stock_item_id')::UUID;
+    END IF;
+    IF v_item.id IS NOT NULL AND NULLIF(v_line->>'price_tier_id', '') IS NOT NULL THEN
+      SELECT * INTO v_tier FROM public.product_price_tiers
+      WHERE id = (v_line->>'price_tier_id')::UUID AND stock_item_id = v_item.id;
+    END IF;
+    v_img := NULLIF(trim(COALESCE(v_line->>'image_url', '')), '');
+    IF v_img IS NOT NULL AND (length(v_img) > 2048 OR v_img !~* '^https?://') THEN v_img := NULL; END IF;
+    INSERT INTO public.quotation_items (
+      quotation_id, line_no, product_id, stock_item_id, price_tier_id, tier_qty_base, sell_type,
+      name, description, quantity, unit, rate, line_total, image_url
+    ) VALUES (
+      v_q.id, v_idx,
+      COALESCE(v_item.product_id::TEXT, NULLIF(v_line->>'product_id', '')),
+      v_item.id, v_tier.id, v_tier.qty_base,
+      CASE WHEN v_item.id IS NOT NULL THEN v_item.sell_type ELSE NULL END,
+      left(trim(v_line->>'name'), 200),
+      NULLIF(left(trim(COALESCE(v_line->>'description', '')), 500), ''),
+      v_qty,
+      NULLIF(left(trim(COALESCE(v_line->>'unit', '')), 20), ''),
+      v_rate, round(v_qty * v_rate, 2), v_img
+    );
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'quotation', to_jsonb(v_q),
+    'items', COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY i.line_no) FROM public.quotation_items i WHERE i.quotation_id = v_q.id), '[]'::jsonb)
+  );
+END;
+$$;
+
+-- O8 --------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_convert_quotation(
+  p_quotation_id UUID,
+  p_order JSONB,
+  p_items JSONB,
+  p_actor TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_q     public.quotations;
+  v_sale  JSONB;
+  v_order public.orders;
+  v_redeem JSONB;
+BEGIN
+  -- Lock the quotation: two clicks / two counters wait here, one after the other.
+  SELECT * INTO v_q FROM public.quotations WHERE id = p_quotation_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: This quotation no longer exists.';
+  END IF;
+  IF v_q.status = 'CONVERTED' THEN
+    SELECT * INTO v_order FROM public.orders WHERE invoice_no = v_q.converted_invoice_no LIMIT 1;
+    RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', true,
+      'already_converted', true, 'quotation', to_jsonb(v_q));
+  END IF;
+  IF v_q.status <> 'OPEN' THEN
+    RAISE EXCEPTION 'QUOTATION_LOCKED: % is % and cannot be converted.', v_q.quotation_no, lower(v_q.status);
+  END IF;
+
+  -- The normal bill path: validates every line, checks stock (row-locked) and takes it off once.
+  -- Any error here rolls back the whole call, so the quotation stays OPEN and no stock moves.
+  v_sale := public.rnr_record_sale(
+    p_order || jsonb_build_object(
+      'split_details', COALESCE(p_order->'split_details', '{}'::jsonb) || jsonb_build_object('quotation_no', v_q.quotation_no, 'quotation_id', v_q.id)
+    ),
+    p_items,
+    p_actor
+  );
+  v_order := jsonb_populate_record(NULL::public.orders, v_sale->'order');
+
+  -- Coupon on the invoice: checked again now and counted once, in this same transaction.
+  -- If it is no longer valid the whole conversion is undone (no bill, no stock, no usage).
+  v_redeem := public.rnr_redeem_coupon_for_order(p_order, v_order, v_q.id);
+
+  UPDATE public.quotations SET
+    status = 'CONVERTED',
+    converted_order_id = v_order.id,
+    converted_invoice_no = v_order.invoice_no,
+    converted_at = NOW(),
+    updated_by = NULLIF(trim(COALESCE(p_actor, '')), '')
+  WHERE id = v_q.id
+  RETURNING * INTO v_q;
+
+  RETURN v_sale || jsonb_build_object('quotation', to_jsonb(v_q), 'already_converted', false, 'coupon', v_redeem);
+END;
+$$;
+
+-- Permissions ------------------------------------------------------------------
+REVOKE ALL ON FUNCTION public.rnr_coupon_problem(public.coupons, NUMERIC, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.rnr_redeem_coupon_for_order(JSONB, public.orders, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.rnr_coupon_check(TEXT, NUMERIC, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.rnr_record_sale_with_coupon(JSONB, JSONB, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rnr_coupon_check(TEXT, NUMERIC, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_record_sale_with_coupon(JSONB, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_save_quotation(JSONB, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_convert_quotation(UUID, JSONB, JSONB, TEXT) TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';
+
+-- Quick check after running:
+--   SELECT column_name FROM information_schema.columns WHERE table_name = 'quotations' AND column_name LIKE 'coupon%';
+--   SELECT public.rnr_coupon_check('CHRISTMAS', 1310, NULL);
+
+
+-- ============================================================================
+-- P. RETAIL / WHOLESALE, ITEM GST, INV-YYYY-000001 NUMBERS, SALES LOGIN (2026-12-20)
+--    (same as supabase_migrations/2026-12-20_retail_wholesale_gst_invoices.sql)
+-- ============================================================================
+-- ============================================================================
+-- AKSHAYA PRODUCTS - RETAIL / WHOLESALE, ITEM GST, INVOICE NUMBERS, SALES LOGIN
+-- 2026-12-20   (run AFTER 2026-12-19_coupons_quotations.sql)
+--
+-- Run once in Supabase -> SQL Editor -> New query -> paste -> Run.
+-- Safe to run again. ADDITIVE: no table or column is dropped, no product, bill, stock,
+-- quotation or log row is changed or deleted. Old bills keep their numbers and totals.
+--
+-- BEFORE RUNNING ON A DATABASE WITH REAL DATA: take a backup first.
+--
+-- What it adds
+--   P1. products: hsn_code, gst_rate, gst_mode (NULL = not set yet: billing uses the shop default)
+--   P2. product_stock_items.wholesale_price      wholesale price of a pack (or per-kg loose item)
+--   P3. product_price_tiers.price_type           RETAIL / WHOLESALE quantity-price rows, kept apart
+--   P4. orders: sale_type, customer_gstin, client_ref     order_items: gst_rate, tax_mode, hsn_code,
+--       price_type, taxable_amount, gst_amount
+--   P5. quotations: sale_type, delivery_charge   quotation_items: same GST columns as bill lines
+--       New quotation numbers are QT000001-style (6 digits); old QT00000001 numbers stay valid.
+--   P6. invoice_counters + rnr_next_invoice_no(): INV-<year>-000001, one number per saved invoice,
+--       taken inside the sale transaction (row-locked: two counters never get the same number,
+--       a failed sale gives its number back). Quotations and advance deposits never take one.
+--   P7. rnr_bill_calc(): item-level GST totals (same rules as lib/gst.ts)
+--   P8. rnr_record_sale(): numbers the invoice, checks every line's GST and the bill totals,
+--       saves each line's GST. Retry-safe by client_ref.
+--   P9. rnr_save_stock_items(): saves retail AND wholesale prices.
+--   P10. rnr_save_quotation(): item GST, delivery charges, Retail / Wholesale.
+--   P11. store_settings.sales_passcode_hash (Sales login; empty = the server default applies)
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- P1. Product HSN + GST
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS hsn_code TEXT;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS gst_rate NUMERIC(5,2);
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS gst_mode TEXT;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'products_gst_rate_ok') THEN
+    ALTER TABLE public.products ADD CONSTRAINT products_gst_rate_ok CHECK (gst_rate IS NULL OR (gst_rate >= 0 AND gst_rate <= 100));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'products_gst_mode_ok') THEN
+    ALTER TABLE public.products ADD CONSTRAINT products_gst_mode_ok CHECK (gst_mode IS NULL OR gst_mode IN ('inclusive', 'exclusive'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'products_hsn_ok') THEN
+    ALTER TABLE public.products ADD CONSTRAINT products_hsn_ok CHECK (hsn_code IS NULL OR hsn_code ~ '^[0-9]{2,8}$');
+  END IF;
+END $$;
+
+-- ----------------------------------------------------------------------------
+-- P2 + P3. Wholesale prices
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.product_stock_items ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC(12,2);
+ALTER TABLE public.product_price_tiers ADD COLUMN IF NOT EXISTS price_type TEXT NOT NULL DEFAULT 'RETAIL';
+DO $$
+DECLARE v_con TEXT;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'psi_wholesale_price_ok') THEN
+    ALTER TABLE public.product_stock_items ADD CONSTRAINT psi_wholesale_price_ok CHECK (wholesale_price IS NULL OR wholesale_price > 0);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ppt_price_type_ok') THEN
+    ALTER TABLE public.product_price_tiers ADD CONSTRAINT ppt_price_type_ok CHECK (price_type IN ('RETAIL', 'WHOLESALE'));
+  END IF;
+  -- One price per quantity PER selling type (the old rule was one per quantity).
+  FOR v_con IN
+    SELECT c.conname FROM pg_constraint c
+    WHERE c.conrelid = 'public.product_price_tiers'::regclass AND c.contype = 'u'
+      AND (SELECT array_agg(a.attname::TEXT ORDER BY a.attname) FROM pg_attribute a
+           WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)) = ARRAY['qty_base', 'stock_item_id']
+  LOOP
+    EXECUTE format('ALTER TABLE public.product_price_tiers DROP CONSTRAINT %I', v_con);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ppt_item_type_qty_key') THEN
+    ALTER TABLE public.product_price_tiers ADD CONSTRAINT ppt_item_type_qty_key UNIQUE (stock_item_id, price_type, qty_base);
+  END IF;
+END $$;
+
+-- ----------------------------------------------------------------------------
+-- P4. Bills: selling type, customer GSTIN, retry key, GST per line
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS sale_type TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_gstin TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS client_ref TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_client_ref ON public.orders (client_ref) WHERE client_ref IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_invoice_no ON public.orders (invoice_no);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_sale_type_ok') THEN
+    ALTER TABLE public.orders ADD CONSTRAINT orders_sale_type_ok CHECK (sale_type IS NULL OR sale_type IN ('RETAIL', 'WHOLESALE'));
+  END IF;
+END $$;
+
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS gst_rate NUMERIC(5,2);
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS tax_mode TEXT;
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS hsn_code TEXT;
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS price_type TEXT;
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS taxable_amount NUMERIC(12,2);
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS gst_amount NUMERIC(12,2);
+
+-- ----------------------------------------------------------------------------
+-- P5. Quotations: Retail / Wholesale, delivery charges, GST per line, 6-digit numbers
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.quotations ADD COLUMN IF NOT EXISTS sale_type TEXT NOT NULL DEFAULT 'RETAIL';
+ALTER TABLE public.quotations ADD COLUMN IF NOT EXISTS delivery_charge NUMERIC(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.quotation_items ADD COLUMN IF NOT EXISTS gst_rate NUMERIC(5,2);
+ALTER TABLE public.quotation_items ADD COLUMN IF NOT EXISTS tax_mode TEXT;
+ALTER TABLE public.quotation_items ADD COLUMN IF NOT EXISTS hsn_code TEXT;
+ALTER TABLE public.quotation_items ADD COLUMN IF NOT EXISTS price_type TEXT;
+ALTER TABLE public.quotation_items ADD COLUMN IF NOT EXISTS taxable_amount NUMERIC(12,2);
+ALTER TABLE public.quotation_items ADD COLUMN IF NOT EXISTS gst_amount NUMERIC(12,2);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'quotations_sale_type_ok') THEN
+    ALTER TABLE public.quotations ADD CONSTRAINT quotations_sale_type_ok CHECK (sale_type IN ('RETAIL', 'WHOLESALE'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'quotations_delivery_ok') THEN
+    ALTER TABLE public.quotations ADD CONSTRAINT quotations_delivery_ok CHECK (delivery_charge >= 0);
+  END IF;
+  -- Items now carry their own rates (any rate 0 - 100); the header rate is only a summary.
+  ALTER TABLE public.quotations DROP CONSTRAINT IF EXISTS quotations_gst_ok;
+  ALTER TABLE public.quotations ADD CONSTRAINT quotations_gst_ok CHECK (gst_percentage >= 0 AND gst_percentage <= 100);
+  -- QT000001 (6 digits) from now on; the QT00000001 numbers already given out stay valid.
+  ALTER TABLE public.quotations DROP CONSTRAINT IF EXISTS quotations_no_format;
+  ALTER TABLE public.quotations ADD CONSTRAINT quotations_no_format CHECK (quotation_no ~ '^QT[0-9]{6,}$');
+END $$;
+-- The quotation sequence continues where it is (never reused); only the padding changes.
+ALTER TABLE public.quotations ALTER COLUMN quotation_no SET DEFAULT ('QT' || lpad(nextval('public.quotation_no_seq')::TEXT, 6, '0'));
+
+-- ----------------------------------------------------------------------------
+-- P6. Invoice numbers: INV-<year>-000001, one counter per year
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.invoice_counters (
+  year       INTEGER PRIMARY KEY,
+  last_no    BIGINT NOT NULL DEFAULT 0 CHECK (last_no >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.invoice_counters ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.invoice_counters FROM anon, authenticated;
+GRANT SELECT ON public.invoice_counters TO anon, authenticated;
+DROP POLICY IF EXISTS "Read invoice counters" ON public.invoice_counters;
+CREATE POLICY "Read invoice counters" ON public.invoice_counters FOR SELECT TO anon, authenticated USING (true);
+
+-- Takes the next number. Only called inside the sale transaction: the counter row stays locked
+-- until the sale commits (a second counter waits), and a failed sale rolls the number back.
+CREATE OR REPLACE FUNCTION public.rnr_next_invoice_no()
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_year INTEGER := EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Kolkata'))::INTEGER;  -- the shop's year
+  v_no   BIGINT;
+  v_inv  TEXT;
+BEGIN
+  LOOP
+    INSERT INTO public.invoice_counters (year, last_no) VALUES (v_year, 1)
+    ON CONFLICT (year) DO UPDATE SET last_no = public.invoice_counters.last_no + 1, updated_at = NOW()
+    RETURNING last_no INTO v_no;
+    v_inv := 'INV-' || v_year::TEXT || '-' || lpad(v_no::TEXT, 6, '0');
+    -- Never hand out a number an older bill already has.
+    EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE invoice_no = v_inv);
+  END LOOP;
+  RETURN v_inv;
+END;
+$$;
+
+-- What the next invoice will probably be called (shown in Billing; takes nothing).
+CREATE OR REPLACE FUNCTION public.rnr_peek_invoice_no()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT 'INV-' || y::TEXT || '-' || lpad((COALESCE((SELECT last_no FROM public.invoice_counters WHERE year = y), 0) + 1)::TEXT, 6, '0')
+  FROM (SELECT EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Kolkata'))::INTEGER AS y) t;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- P7. Item-level GST totals (same rules as lib/gst.ts)
+--   p_items: [{ base_price | rate | price, quantity | qty, gst_rate, tax_mode }]
+--   Discount comes off before GST, shared over the lines by amount. Delivery is never taxed.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_bill_calc(p_items JSONB, p_discount NUMERIC, p_delivery NUMERIC)
+RETURNS JSONB
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = public
+AS $$
+DECLARE
+  v_line   JSONB;
+  v_gross  NUMERIC[] := ARRAY[]::NUMERIC[];
+  v_g      NUMERIC;
+  v_sub    NUMERIC := 0;
+  v_disc   NUMERIC;
+  v_del    NUMERIC := GREATEST(0, round(COALESCE(p_delivery, 0) * 100));
+  v_cumg   NUMERIC := 0;
+  v_cums   NUMERIC := 0;
+  v_cum    NUMERIC;
+  v_d      NUMERIC;
+  v_net    NUMERIC;
+  v_bp     NUMERIC;
+  v_mode   TEXT;
+  v_tax    NUMERIC;
+  v_gst    NUMERIC;
+  v_i      INTEGER := 0;
+  v_lines  JSONB := '[]'::jsonb;
+  v_ttax   NUMERIC := 0;
+  v_tgst   NUMERIC := 0;
+BEGIN
+  FOR v_line IN SELECT * FROM jsonb_array_elements(COALESCE(p_items, '[]'::jsonb)) LOOP
+    v_g := round(round(COALESCE(NULLIF(v_line->>'base_price', ''), NULLIF(v_line->>'rate', ''), NULLIF(v_line->>'price', ''), '0')::NUMERIC * 100)
+                 * round(COALESCE(NULLIF(v_line->>'quantity', ''), NULLIF(v_line->>'qty', ''), '0')::NUMERIC * 1000) / 1000);
+    v_g := GREATEST(0, v_g);
+    v_gross := v_gross || v_g;
+    v_sub := v_sub + v_g;
+  END LOOP;
+  v_disc := LEAST(v_sub, GREATEST(0, round(COALESCE(p_discount, 0) * 100)));
+
+  FOR v_line IN SELECT * FROM jsonb_array_elements(COALESCE(p_items, '[]'::jsonb)) LOOP
+    v_i := v_i + 1;
+    v_cumg := v_cumg + v_gross[v_i];
+    v_cum := CASE WHEN v_sub > 0 THEN round(v_disc * v_cumg / v_sub) ELSE 0 END;
+    v_d := v_cum - v_cums;
+    v_cums := v_cum;
+    v_net := v_gross[v_i] - v_d;
+    v_bp := GREATEST(0, round(COALESCE(NULLIF(v_line->>'gst_rate', ''), '0')::NUMERIC * 100));
+    v_mode := CASE WHEN lower(COALESCE(v_line->>'tax_mode', '')) = 'exclusive' THEN 'exclusive' ELSE 'inclusive' END;
+    v_tax := v_net;
+    v_gst := 0;
+    IF v_bp > 0 AND v_net > 0 THEN
+      IF v_mode = 'inclusive' THEN
+        v_tax := round(v_net * 10000 / (10000 + v_bp));
+        v_gst := v_net - v_tax;
+      ELSE
+        v_gst := round(v_net * v_bp / 10000);
+      END IF;
+    END IF;
+    v_ttax := v_ttax + v_tax;
+    v_tgst := v_tgst + v_gst;
+    v_lines := v_lines || jsonb_build_object(
+      'gross', round(v_gross[v_i] / 100, 2), 'discount', round(v_d / 100, 2), 'taxable', round(v_tax / 100, 2),
+      'gst', round(v_gst / 100, 2), 'total', round((v_tax + v_gst) / 100, 2), 'rate', round(v_bp / 100, 2), 'mode', v_mode);
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'subtotal', round(v_sub / 100, 2),
+    'discount', round(v_disc / 100, 2),
+    'taxable', round(v_ttax / 100, 2),
+    'gst', round(v_tgst / 100, 2),
+    'delivery', round(v_del / 100, 2),
+    'grand_total', round((v_ttax + v_tgst + v_del) / 100, 2),
+    'lines', v_lines
+  );
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- P8. Save a bill: number it, check GST + totals, take its stock off. All-or-nothing.
+--   p_order.invoice_no : 'AUTO' (or empty) = take the next INV number now.
+--                        An explicit number is still accepted (older app versions).
+--   p_order.client_ref : retry key. The same client_ref never saves twice (returns the first bill).
+--   p_order.tax_version = '2' : every line carries gst_rate + tax_mode; the totals are worked out
+--                        here and the bill is refused if the browser's total differs.
+--   p_items: [{ product_id?, stock_item_id?, sell_type?, name, quantity, unit, base_price,
+--               line_total, price_tier_id?, gst_rate?, tax_mode?, hsn_code?, price_type? }]
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_record_sale(
+  p_order JSONB,
+  p_items JSONB,
+  p_actor TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_given_inv TEXT := NULLIF(trim(COALESCE(p_order->>'invoice_no', '')), '');
+  v_client    TEXT := NULLIF(trim(COALESCE(p_order->>'client_ref', '')), '');
+  v_auto      BOOLEAN;
+  v_invoice   TEXT;
+  v_ord       JSONB := p_order;
+  v_existing  public.orders;
+  v_order     public.orders;
+  v_cols      TEXT;
+  v_line      JSONB;
+  v_item      public.product_stock_items;
+  v_tier      public.product_price_tiers;
+  v_need      RECORD;
+  v_after     NUMERIC;
+  v_errors    TEXT[] := ARRAY[]::TEXT[];
+  v_pname     TEXT;
+  v_qty       NUMERIC;
+  v_base      NUMERIC;
+  v_total     NUMERIC;
+  v_cost      NUMERIC;
+  v_left      NUMERIC;
+  v_oi        UUID;
+  v_idx       INTEGER := 0;
+  v_v2        BOOLEAN := COALESCE(p_order->>'tax_version', '') = '2';
+  v_rate      NUMERIC;
+  v_mode      TEXT;
+  v_calc      JSONB;
+  v_cline     JSONB;
+  v_disc      NUMERIC;
+  v_given     NUMERIC;
+  v_sale_type TEXT;
+  v_gstin     TEXT;
+  v_items_out JSONB := '[]'::jsonb;
+BEGIN
+  v_auto := v_given_inv IS NULL OR upper(v_given_inv) = 'AUTO';
+  IF v_auto AND v_client IS NULL THEN
+    RAISE EXCEPTION 'INVALID_SALE: a bill reference is required';
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' THEN
+    RAISE EXCEPTION 'INVALID_SALE: items must be a list';
+  END IF;
+
+  -- Serialise retries of the same bill, then return the first one if it was already saved.
+  PERFORM pg_advisory_xact_lock(hashtext('rnr_sale:' || COALESCE(v_client, v_given_inv)));
+  IF v_client IS NOT NULL THEN
+    SELECT * INTO v_existing FROM public.orders WHERE client_ref = v_client LIMIT 1;
+    IF FOUND THEN
+      RETURN jsonb_build_object('order', to_jsonb(v_existing), 'duplicate', true);
+    END IF;
+  END IF;
+  IF NOT v_auto THEN
+    SELECT * INTO v_existing FROM public.orders WHERE invoice_no = v_given_inv LIMIT 1;
+    IF FOUND THEN
+      RETURN jsonb_build_object('order', to_jsonb(v_existing), 'duplicate', true);
+    END IF;
+  END IF;
+
+  -- Selling type + customer GSTIN (both optional on older app versions).
+  v_sale_type := upper(COALESCE(NULLIF(p_order->>'sale_type', ''), 'RETAIL'));
+  IF v_sale_type NOT IN ('RETAIL', 'WHOLESALE') THEN
+    RAISE EXCEPTION 'INVALID_SALE: Selling type must be Retail or Wholesale.';
+  END IF;
+  v_gstin := NULLIF(upper(regexp_replace(COALESCE(p_order->>'customer_gstin', ''), '\s', '', 'g')), '');
+  IF v_gstin IS NOT NULL AND v_gstin !~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$' THEN
+    RAISE EXCEPTION 'INVALID_SALE: The customer GSTIN "%" is not a valid 15-character GSTIN.', v_gstin;
+  END IF;
+  v_ord := v_ord || jsonb_build_object('sale_type', v_sale_type, 'customer_gstin', v_gstin);
+
+  CREATE TEMP TABLE IF NOT EXISTS rnr_sale_need (stock_item_id UUID PRIMARY KEY, need NUMERIC) ON COMMIT DROP;
+  TRUNCATE rnr_sale_need;
+  CREATE TEMP TABLE IF NOT EXISTS rnr_sale_left (stock_item_id UUID PRIMARY KEY, left_qty NUMERIC) ON COMMIT DROP;
+  TRUNCATE rnr_sale_left;
+
+  -- Work out what each selling option needs (base units), validating every line.
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_qty := COALESCE((v_line->>'quantity')::NUMERIC, 0);
+    IF v_qty <= 0 THEN
+      RAISE EXCEPTION 'INVALID_SALE: "%" needs a quantity greater than 0.', COALESCE(v_line->>'name', 'Item');
+    END IF;
+    IF COALESCE(NULLIF(v_line->>'base_price', '')::NUMERIC, 0) < 0 THEN
+      RAISE EXCEPTION 'INVALID_SALE: "%" cannot have a negative price.', COALESCE(v_line->>'name', 'Item');
+    END IF;
+    IF v_v2 THEN
+      BEGIN
+        v_rate := NULLIF(v_line->>'gst_rate', '')::NUMERIC;
+      EXCEPTION WHEN others THEN
+        v_rate := -1;
+      END;
+      v_mode := lower(COALESCE(v_line->>'tax_mode', ''));
+      IF v_rate IS NULL OR v_rate < 0 OR v_rate > 100 THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" needs a GST rate between 0 and 100%%.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      IF v_mode NOT IN ('inclusive', 'exclusive') THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" must be GST Inclusive or Exclusive.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      IF COALESCE(upper(NULLIF(v_line->>'price_type', '')), 'RETAIL') NOT IN ('RETAIL', 'WHOLESALE') THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" has an unknown price type.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+    END IF;
+    IF NULLIF(v_line->>'stock_item_id', '') IS NULL THEN
+      CONTINUE; -- custom / free-text line: no stock to take
+    END IF;
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = (v_line->>'stock_item_id')::UUID;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'INVALID_SALE: "%" is no longer in inventory. Refresh billing and try again.', COALESCE(v_line->>'name', 'Item');
+    END IF;
+    IF v_item.sell_type = 'LOOSE' AND NULLIF(v_line->>'price_tier_id', '') IS NOT NULL THEN
+      SELECT * INTO v_tier FROM public.product_price_tiers
+      WHERE id = (v_line->>'price_tier_id')::UUID AND stock_item_id = v_item.id;
+      IF NOT FOUND OR NOT v_tier.is_active THEN
+        RAISE EXCEPTION 'INVALID_SALE: The fixed quantity chosen for "%" is no longer offered. Refresh billing and pick again.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      IF v_qty <> trunc(v_qty) THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold in whole fixed quantities.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      v_base := round(v_qty * v_tier.qty_base, 3);
+    ELSIF v_item.sell_type = 'LOOSE' THEN
+      IF v_item.pricing_mode = 'FIXED' THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold at fixed quantities; pick one of them.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      IF public.rnr_unit_measure(v_line->>'unit') IS DISTINCT FROM public.rnr_unit_measure(v_item.unit) THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold by %, not by "%".', COALESCE(v_line->>'name', 'Item'),
+          lower(public.rnr_unit_measure(v_item.unit)), COALESCE(v_line->>'unit', '?');
+      END IF;
+      v_base := round(v_qty * public.rnr_unit_factor(v_line->>'unit'), 3);
+    ELSE
+      IF v_qty <> trunc(v_qty) THEN
+        RAISE EXCEPTION 'INVALID_SALE: "%" is sold in whole packs.', COALESCE(v_line->>'name', 'Item');
+      END IF;
+      v_base := v_qty;
+    END IF;
+    INSERT INTO rnr_sale_need VALUES (v_item.id, v_base)
+    ON CONFLICT (stock_item_id) DO UPDATE SET need = rnr_sale_need.need + EXCLUDED.need;
+  END LOOP;
+
+  -- Item-level GST: work the totals out here and refuse a bill whose total does not match.
+  IF v_v2 THEN
+    v_disc := COALESCE(NULLIF(p_order->'split_details'->>'manual_discount', '')::NUMERIC,
+                       NULLIF(p_order->>'manual_discount_amount', '')::NUMERIC, 0)
+            + COALESCE(NULLIF(p_order->'split_details'->>'coupon_discount', '')::NUMERIC, 0);
+    v_calc := public.rnr_bill_calc(p_items, v_disc, COALESCE(NULLIF(p_order->>'delivery_charge', '')::NUMERIC, 0));
+    v_given := COALESCE(NULLIF(p_order->>'total', '')::NUMERIC, NULLIF(p_order->>'grand_total', '')::NUMERIC, -1);
+    IF abs(v_given - (v_calc->>'grand_total')::NUMERIC) > 0.005 THEN
+      RAISE EXCEPTION 'INVALID_TOTALS: The bill total ₹% does not match the item prices, GST and discounts (₹%). Refresh billing and try again.',
+        to_char(v_given, 'FM999999990.00'), to_char((v_calc->>'grand_total')::NUMERIC, 'FM999999990.00');
+    END IF;
+    v_ord := v_ord || jsonb_build_object(
+      'subtotal', (v_calc->>'subtotal')::NUMERIC,
+      'gst_amount', (v_calc->>'gst')::NUMERIC,
+      'total_gst', (v_calc->>'gst')::NUMERIC,
+      'gst_enabled', (v_calc->>'gst')::NUMERIC > 0,
+      'discount_amount', (v_calc->>'discount')::NUMERIC
+    );
+  END IF;
+
+  -- Lock in a fixed order (no deadlocks), then check everything before changing anything.
+  FOR v_need IN SELECT n.stock_item_id, n.need FROM rnr_sale_need n ORDER BY n.stock_item_id LOOP
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_need.stock_item_id FOR UPDATE;
+    SELECT name INTO v_pname FROM public.products WHERE id = v_item.product_id;
+    INSERT INTO rnr_sale_left VALUES (v_item.id, v_item.stock_qty);
+    IF NOT v_item.is_active THEN
+      v_errors := v_errors || format('%s (%s) is no longer sold', v_pname, COALESCE(v_item.label, lower(v_item.sell_type)));
+    ELSIF v_item.stock_qty < v_need.need THEN
+      v_errors := v_errors || format('%s – %s: needs %s, only %s in stock',
+        v_pname,
+        COALESCE(v_item.label, CASE WHEN v_item.sell_type = 'LOOSE' THEN 'Loose' ELSE trim(to_char(v_item.pack_size, 'FM999999990.###')) || ' ' || v_item.unit || ' pack' END),
+        public.rnr_fmt_qty(v_need.need, v_item.sell_type, v_item.unit),
+        public.rnr_fmt_qty(v_item.stock_qty, v_item.sell_type, v_item.unit));
+    END IF;
+  END LOOP;
+  IF array_length(v_errors, 1) > 0 THEN
+    RAISE EXCEPTION 'INSUFFICIENT_STOCK: %', array_to_string(v_errors, '; ');
+  END IF;
+
+  -- Everything checked: now take the invoice number (inside this transaction).
+  v_invoice := CASE WHEN v_auto THEN public.rnr_next_invoice_no() ELSE v_given_inv END;
+  v_ord := v_ord || jsonb_build_object('invoice_no', v_invoice, 'client_ref', v_client);
+
+  -- Each line keeps its GST (worked out above) in the bill's item list too.
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_idx := v_idx + 1;
+    IF v_v2 THEN
+      v_cline := v_calc->'lines'->(v_idx - 1);
+      v_line := v_line || jsonb_build_object(
+        'gst_rate', (v_cline->>'rate')::NUMERIC, 'tax_mode', v_cline->>'mode',
+        'taxable_amount', (v_cline->>'taxable')::NUMERIC, 'gst_amount', (v_cline->>'gst')::NUMERIC,
+        'price_type', upper(COALESCE(NULLIF(v_line->>'price_type', ''), v_sale_type)));
+    END IF;
+    v_items_out := v_items_out || v_line;
+  END LOOP;
+  IF v_ord ? 'items' THEN
+    v_ord := v_ord || jsonb_build_object('items', v_items_out);
+  END IF;
+  v_idx := 0;
+
+  -- Save the bill (only the columns this database has).
+  SELECT string_agg(quote_ident(c.column_name), ', ')
+    INTO v_cols
+  FROM information_schema.columns c
+  WHERE c.table_schema = 'public' AND c.table_name = 'orders'
+    AND v_ord ? c.column_name
+    AND c.is_generated = 'NEVER';
+  EXECUTE format(
+    'INSERT INTO public.orders (%1$s) SELECT %1$s FROM jsonb_populate_record(NULL::public.orders, $1) RETURNING *',
+    v_cols
+  ) INTO v_order USING v_ord;
+
+  -- Bill lines (+ loose tracking rows).
+  FOR v_line IN SELECT * FROM jsonb_array_elements(v_items_out) LOOP
+    v_idx := v_idx + 1;
+    v_qty := (v_line->>'quantity')::NUMERIC;
+    v_total := COALESCE((v_line->>'line_total')::NUMERIC, round(v_qty * COALESCE((v_line->>'base_price')::NUMERIC, 0), 2));
+    v_item := NULL;
+    v_tier := NULL;
+    IF NULLIF(v_line->>'stock_item_id', '') IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = (v_line->>'stock_item_id')::UUID;
+      IF v_item.sell_type = 'LOOSE' AND NULLIF(v_line->>'price_tier_id', '') IS NOT NULL THEN
+        SELECT * INTO v_tier FROM public.product_price_tiers WHERE id = (v_line->>'price_tier_id')::UUID;
+      END IF;
+    END IF;
+
+    INSERT INTO public.order_items (
+      order_id, product_id, product_name, name, quantity, unit, base_price, line_total,
+      snapshot_name, snapshot_price, stock_item_id, sell_type, price_tier_id, tier_qty_base,
+      gst_rate, tax_mode, hsn_code, price_type, taxable_amount, gst_amount
+    ) VALUES (
+      v_order.id,
+      NULLIF(v_line->>'product_id', ''),
+      v_line->>'name',
+      v_line->>'name',
+      v_qty,
+      COALESCE(NULLIF(v_line->>'unit', ''), 'piece'),
+      COALESCE((v_line->>'base_price')::NUMERIC, 0),
+      v_total,
+      v_line->>'name',
+      COALESCE((v_line->>'base_price')::NUMERIC, 0),
+      NULLIF(v_line->>'stock_item_id', '')::UUID,
+      NULLIF(v_line->>'sell_type', ''),
+      v_tier.id,
+      v_tier.qty_base,
+      NULLIF(v_line->>'gst_rate', '')::NUMERIC,
+      NULLIF(v_line->>'tax_mode', ''),
+      NULLIF(left(trim(COALESCE(v_line->>'hsn_code', '')), 8), ''),
+      NULLIF(upper(COALESCE(v_line->>'price_type', '')), ''),
+      NULLIF(v_line->>'taxable_amount', '')::NUMERIC,
+      NULLIF(v_line->>'gst_amount', '')::NUMERIC
+    ) RETURNING id INTO v_oi;
+
+    IF v_item.id IS NOT NULL AND v_item.sell_type = 'LOOSE' THEN
+      v_base := CASE WHEN v_tier.id IS NOT NULL THEN round(v_qty * v_tier.qty_base, 3)
+                     ELSE round(v_qty * public.rnr_unit_factor(v_line->>'unit'), 3) END;
+      v_cost := round(v_base / public.rnr_unit_factor(v_item.unit) * v_item.cost_price, 2);
+      UPDATE rnr_sale_left SET left_qty = left_qty - v_base WHERE stock_item_id = v_item.id
+        RETURNING left_qty INTO v_left;
+      SELECT name INTO v_pname FROM public.products WHERE id = v_item.product_id;
+      INSERT INTO public.loose_sale_tracking (
+        kind, order_id, order_item_id, invoice_no, product_id, stock_item_id, product_name, unit,
+        qty_base, pricing_mode, price_tier_id, tier_qty_base, units_sold, unit_price,
+        revenue, cost_per_unit, cost_amount, gross_profit, stock_after, actor, idempotency_key
+      ) VALUES (
+        'SALE', v_order.id, v_oi, v_invoice, v_item.product_id, v_item.id, v_pname, v_item.unit,
+        v_base, CASE WHEN v_tier.id IS NOT NULL THEN 'FIXED' ELSE 'PER_UNIT' END, v_tier.id, v_tier.qty_base,
+        v_qty, COALESCE((v_line->>'base_price')::NUMERIC, 0),
+        v_total, v_item.cost_price, v_cost, round(v_total - v_cost, 2), v_left,
+        NULLIF(trim(COALESCE(p_actor, '')), ''),
+        'LST:' || v_invoice || ':' || v_idx::TEXT
+      );
+    END IF;
+  END LOOP;
+
+  -- Take the stock off and log it (rows are already locked).
+  FOR v_need IN SELECT n.stock_item_id, n.need FROM rnr_sale_need n ORDER BY n.stock_item_id LOOP
+    SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_need.stock_item_id;
+    v_after := v_item.stock_qty - v_need.need;
+    UPDATE public.product_stock_items SET stock_qty = v_after WHERE id = v_item.id;
+    PERFORM public.rnr_log_movement(v_item, 'SALE', v_item.stock_qty, v_after, v_invoice, NULL, p_actor,
+      'SALE:' || v_invoice || ':' || v_item.id::TEXT);
+  END LOOP;
+
+  RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', false);
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- P9. Save selling options: retail AND wholesale prices
+--   Each option may send wholesale_price (packs / per-kg loose) and, for fixed loose prices,
+--   wholesale_tiers: [{ qty_base, price, image_url? }] next to price_tiers (retail).
+--   An app that does not send them leaves the saved wholesale prices as they are.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_save_stock_items(
+  p_product_id UUID,
+  p_items      JSONB,
+  p_actor      TEXT DEFAULT NULL
+)
+RETURNS SETOF public.product_stock_items
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_el      JSONB;
+  v_tier    JSONB;
+  v_item    public.product_stock_items;
+  v_keep    UUID[] := ARRAY[]::UUID[];
+  v_qtys    NUMERIC[];
+  v_wqtys   NUMERIC[];
+  v_type    TEXT;
+  v_unit    TEXT;
+  v_mode    TEXT;
+  v_open    NUMERIC;
+  v_size    NUMERIC;
+  v_tq      NUMERIC;
+  v_tp      NUMERIC;
+  v_wp      NUMERIC;
+  v_id      UUID;
+BEGIN
+  PERFORM 1 FROM public.products WHERE id = p_product_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PRODUCT_NOT_FOUND: Product % not found', p_product_id;
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'INVALID_OPTIONS: Add the loose stock or at least one package size.';
+  END IF;
+
+  -- Options removed in the form: switch off first (history stays). Refuse while they still hold stock.
+  SELECT COALESCE(array_agg(NULLIF(e->>'id', '')::UUID) FILTER (WHERE NULLIF(e->>'id', '') IS NOT NULL), ARRAY[]::UUID[])
+    INTO v_keep
+  FROM jsonb_array_elements(p_items) e;
+  FOR v_item IN
+    SELECT * FROM public.product_stock_items
+    WHERE product_id = p_product_id AND is_active AND NOT (id = ANY (v_keep))
+    FOR UPDATE
+  LOOP
+    IF v_item.stock_qty > 0 THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: "%" still has stock. Use Adjust Stock to bring it to 0 before removing it.',
+        COALESCE(v_item.label, CASE WHEN v_item.sell_type = 'LOOSE' THEN 'Loose' ELSE trim(to_char(v_item.pack_size, 'FM999999990.###')) || ' ' || v_item.unit || ' pack' END);
+    END IF;
+    UPDATE public.product_stock_items SET is_active = false, barcode = NULL WHERE id = v_item.id;
+  END LOOP;
+
+  FOR v_el IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_type := upper(COALESCE(v_el->>'sell_type', ''));
+    v_unit := lower(COALESCE(v_el->>'unit', ''));
+    v_size := NULLIF(v_el->>'pack_size', '')::NUMERIC;
+    v_open := COALESCE(NULLIF(v_el->>'opening_qty', '')::NUMERIC, 0);
+    v_mode := upper(COALESCE(NULLIF(v_el->>'pricing_mode', ''), 'PER_UNIT'));
+    v_wp   := round(NULLIF(v_el->>'wholesale_price', '')::NUMERIC, 2);
+    IF v_type NOT IN ('LOOSE', 'PACKAGED') THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Selling type must be Loose or Packaged.';
+    END IF;
+    IF v_mode NOT IN ('PER_UNIT', 'FIXED') OR (v_mode = 'FIXED' AND v_type <> 'LOOSE') THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Fixed prices are only for loose stock.';
+    END IF;
+    IF public.rnr_unit_factor(v_unit) IS NULL THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Unknown unit "%".', v_unit;
+    END IF;
+    IF v_open < 0 OR COALESCE((v_el->>'selling_price')::NUMERIC, 0) < 0 OR COALESCE((v_el->>'cost_price')::NUMERIC, 0) < 0
+       OR COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0) < 0 OR COALESCE(v_wp, 1) <= 0 THEN
+      RAISE EXCEPTION 'INVALID_OPTIONS: Quantities and prices cannot be negative (a wholesale price must be above 0 or left empty).';
+    END IF;
+
+    -- Fixed prices (retail, then wholesale): check them all before saving anything.
+    v_qtys := ARRAY[]::NUMERIC[];
+    v_wqtys := ARRAY[]::NUMERIC[];
+    IF v_mode = 'FIXED' THEN
+      IF jsonb_typeof(v_el->'price_tiers') IS DISTINCT FROM 'array' OR jsonb_array_length(v_el->'price_tiers') = 0 THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: Enter a retail price for at least one fixed quantity.';
+      END IF;
+      FOR v_tier IN SELECT * FROM jsonb_array_elements(v_el->'price_tiers') LOOP
+        v_tq := round(NULLIF(v_tier->>'qty_base', '')::NUMERIC, 3);
+        v_tp := round(NULLIF(v_tier->>'price', '')::NUMERIC, 2);
+        IF v_tq IS NULL OR v_tq <= 0 THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: Every fixed quantity must be greater than 0.';
+        END IF;
+        IF v_tp IS NULL OR v_tp <= 0 THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: Every fixed price must be greater than 0.';
+        END IF;
+        IF v_tq = ANY (v_qtys) THEN
+          RAISE EXCEPTION 'INVALID_OPTIONS: The same retail quantity is listed twice.';
+        END IF;
+        v_qtys := v_qtys || v_tq;
+      END LOOP;
+      IF jsonb_typeof(v_el->'wholesale_tiers') = 'array' THEN
+        FOR v_tier IN SELECT * FROM jsonb_array_elements(v_el->'wholesale_tiers') LOOP
+          v_tq := round(NULLIF(v_tier->>'qty_base', '')::NUMERIC, 3);
+          v_tp := round(NULLIF(v_tier->>'price', '')::NUMERIC, 2);
+          IF v_tq IS NULL OR v_tq <= 0 OR v_tp IS NULL OR v_tp <= 0 THEN
+            RAISE EXCEPTION 'INVALID_OPTIONS: Every wholesale quantity and price must be greater than 0.';
+          END IF;
+          IF v_tq = ANY (v_wqtys) THEN
+            RAISE EXCEPTION 'INVALID_OPTIONS: The same wholesale quantity is listed twice.';
+          END IF;
+          v_wqtys := v_wqtys || v_tq;
+        END LOOP;
+      END IF;
+    END IF;
+
+    v_id := NULLIF(v_el->>'id', '')::UUID;
+    IF v_id IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = v_id AND product_id = p_product_id FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A selling option no longer exists; refresh and try again.';
+      END IF;
+      IF v_item.sell_type <> v_type THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A saved option cannot change between Loose and Packaged; add a new one instead.';
+      END IF;
+      IF v_item.stock_qty > 0 AND public.rnr_unit_measure(v_item.unit) <> public.rnr_unit_measure(v_unit) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: % has stock, so its unit cannot change between weight, volume and count.', COALESCE(v_item.label, v_type);
+      END IF;
+      IF v_type = 'PACKAGED' AND v_item.stock_qty > 0
+         AND (v_item.pack_size IS DISTINCT FROM v_size OR v_item.unit IS DISTINCT FROM v_unit) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: A pack size with stock cannot be resized; add a new package size instead.';
+      END IF;
+      UPDATE public.product_stock_items SET
+        unit            = v_unit,
+        pack_size       = CASE WHEN v_type = 'PACKAGED' THEN v_size END,
+        pack_type       = CASE WHEN v_type = 'PACKAGED' THEN NULLIF(v_el->>'pack_type', '') END,
+        label           = NULLIF(trim(COALESCE(v_el->>'label', '')), ''),
+        cost_price      = COALESCE((v_el->>'cost_price')::NUMERIC, 0),
+        selling_price   = COALESCE((v_el->>'selling_price')::NUMERIC, 0),
+        wholesale_price = CASE WHEN v_el ? 'wholesale_price' THEN v_wp ELSE wholesale_price END,
+        low_stock_qty   = COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0),
+        show_in_billing = COALESCE((v_el->>'show_in_billing')::BOOLEAN, true),
+        sort_order      = COALESCE((v_el->>'sort_order')::INTEGER, sort_order),
+        pricing_mode    = v_mode,
+        image_url       = CASE WHEN v_el ? 'image_url' THEN NULLIF(trim(COALESCE(v_el->>'image_url', '')), '') ELSE image_url END,
+        is_active       = true
+      WHERE id = v_id
+      RETURNING * INTO v_item;
+    ELSE
+      IF v_type = 'PACKAGED' AND v_open <> trunc(v_open) THEN
+        RAISE EXCEPTION 'INVALID_OPTIONS: Opening packs must be a whole number.';
+      END IF;
+      INSERT INTO public.product_stock_items (
+        product_id, sell_type, unit, pack_size, pack_type, label, stock_qty, low_stock_qty,
+        cost_price, selling_price, wholesale_price, show_in_billing, sort_order, pricing_mode, image_url
+      ) VALUES (
+        p_product_id, v_type, v_unit,
+        CASE WHEN v_type = 'PACKAGED' THEN v_size END,
+        CASE WHEN v_type = 'PACKAGED' THEN NULLIF(v_el->>'pack_type', '') END,
+        NULLIF(trim(COALESCE(v_el->>'label', '')), ''),
+        v_open,
+        COALESCE((v_el->>'low_stock_qty')::NUMERIC, 0),
+        COALESCE((v_el->>'cost_price')::NUMERIC, 0),
+        COALESCE((v_el->>'selling_price')::NUMERIC, 0),
+        v_wp,
+        COALESCE((v_el->>'show_in_billing')::BOOLEAN, true),
+        COALESCE((v_el->>'sort_order')::INTEGER, 0),
+        v_mode,
+        NULLIF(trim(COALESCE(v_el->>'image_url', '')), '')
+      ) RETURNING * INTO v_item;
+      IF v_open > 0 THEN
+        PERFORM public.rnr_log_movement(v_item, 'OPENING', 0, v_open, NULL, 'Opening stock', p_actor, NULL);
+      END IF;
+    END IF;
+
+    -- Fixed price lists: upsert the given quantities, switch the rest off (old bills keep their link).
+    IF v_type = 'LOOSE' THEN
+      IF v_mode = 'FIXED' THEN
+        FOR v_tier IN SELECT * FROM jsonb_array_elements(v_el->'price_tiers') LOOP
+          INSERT INTO public.product_price_tiers (stock_item_id, price_type, qty_base, price, is_active, image_url)
+          VALUES (v_item.id, 'RETAIL', round((v_tier->>'qty_base')::NUMERIC, 3), round((v_tier->>'price')::NUMERIC, 2), true,
+                  NULLIF(trim(COALESCE(v_tier->>'image_url', '')), ''))
+          ON CONFLICT (stock_item_id, price_type, qty_base)
+          DO UPDATE SET price = EXCLUDED.price, is_active = true, updated_at = NOW(),
+            image_url = CASE WHEN v_tier ? 'image_url' THEN EXCLUDED.image_url ELSE public.product_price_tiers.image_url END;
+        END LOOP;
+        IF jsonb_typeof(v_el->'wholesale_tiers') = 'array' THEN
+          FOR v_tier IN SELECT * FROM jsonb_array_elements(v_el->'wholesale_tiers') LOOP
+            INSERT INTO public.product_price_tiers (stock_item_id, price_type, qty_base, price, is_active, image_url)
+            VALUES (v_item.id, 'WHOLESALE', round((v_tier->>'qty_base')::NUMERIC, 3), round((v_tier->>'price')::NUMERIC, 2), true,
+                    NULLIF(trim(COALESCE(v_tier->>'image_url', '')), ''))
+            ON CONFLICT (stock_item_id, price_type, qty_base)
+            DO UPDATE SET price = EXCLUDED.price, is_active = true, updated_at = NOW(),
+              image_url = CASE WHEN v_tier ? 'image_url' THEN EXCLUDED.image_url ELSE public.product_price_tiers.image_url END;
+          END LOOP;
+        END IF;
+      END IF;
+      UPDATE public.product_price_tiers SET is_active = false, updated_at = NOW()
+      WHERE stock_item_id = v_item.id AND is_active AND price_type = 'RETAIL' AND NOT (qty_base = ANY (v_qtys));
+      -- Wholesale rows change only when the caller sent the wholesale list (or the item is no longer fixed-price).
+      IF v_mode <> 'FIXED' OR jsonb_typeof(v_el->'wholesale_tiers') = 'array' THEN
+        UPDATE public.product_price_tiers SET is_active = false, updated_at = NOW()
+        WHERE stock_item_id = v_item.id AND is_active AND price_type = 'WHOLESALE' AND NOT (qty_base = ANY (v_wqtys));
+      END IF;
+    END IF;
+  END LOOP;
+
+  RETURN QUERY SELECT * FROM public.product_stock_items WHERE product_id = p_product_id AND is_active ORDER BY sort_order, created_at;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- P10. Quotations: item GST, delivery charges, Retail / Wholesale (never touches stock or invoices)
+--   p_quotation: { id?, customer_name, phone, address?, customer_gstin?, quotation_date, valid_until,
+--                  sale_type, delivery_charge, discount_type, discount_value, coupon_code?, notes? }
+--   p_items    : [{ product_id?, stock_item_id?, price_tier_id?, sell_type?, name, description?,
+--                   quantity, unit?, rate, image_url?, gst_rate, tax_mode, hsn_code?, price_type? }]
+--   Lines without gst_rate (older app) are saved with the old whole-quotation GST settings.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_save_quotation(
+  p_quotation JSONB,
+  p_items JSONB,
+  p_actor TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_id        UUID := NULLIF(p_quotation->>'id', '')::UUID;
+  v_q         public.quotations;
+  v_line      JSONB;
+  v_lines     JSONB := '[]'::jsonb;
+  v_idx       INTEGER := 0;
+  v_qty       NUMERIC;
+  v_rate      NUMERIC;
+  v_grate     NUMERIC;
+  v_gmode     TEXT;
+  v_name      TEXT;
+  v_phone     TEXT := regexp_replace(COALESCE(p_quotation->>'phone', ''), '\D', '', 'g');
+  v_gstin     TEXT := NULLIF(upper(regexp_replace(COALESCE(p_quotation->>'customer_gstin', ''), '\s', '', 'g')), '');
+  v_date      DATE;
+  v_valid     DATE;
+  v_old_gst   BOOLEAN := COALESCE((p_quotation->>'is_gst')::BOOLEAN, false);
+  v_old_rate  NUMERIC := COALESCE(NULLIF(p_quotation->>'gst_percentage', '')::NUMERIC, 0);
+  v_old_mode  TEXT := lower(COALESCE(NULLIF(p_quotation->>'tax_mode', ''), 'exclusive'));
+  v_sale_type TEXT := upper(COALESCE(NULLIF(p_quotation->>'sale_type', ''), 'RETAIL'));
+  v_delivery  NUMERIC := round(COALESCE(NULLIF(p_quotation->>'delivery_charge', '')::NUMERIC, 0), 2);
+  v_dtype     TEXT := upper(COALESCE(NULLIF(p_quotation->>'discount_type', ''), 'FIXED'));
+  v_dvalue    NUMERIC := COALESCE(NULLIF(p_quotation->>'discount_value', '')::NUMERIC, 0);
+  v_sub       NUMERIC := 0;
+  v_disc      NUMERIC := 0;
+  v_calc      JSONB;
+  v_cline     JSONB;
+  v_rates     NUMERIC[];
+  v_modes     TEXT[];
+  v_item      public.product_stock_items;
+  v_tier      public.product_price_tiers;
+  v_img       TEXT;
+  v_ccode     TEXT := NULLIF(upper(trim(COALESCE(p_quotation->>'coupon_code', ''))), '');
+  v_coupon    public.coupons;
+  v_cpct      NUMERIC := 0;
+  v_cdisc     NUMERIC := 0;
+  v_old_code  TEXT;
+  v_old_pct   NUMERIC;
+  v_problem   TEXT;
+BEGIN
+  -- Header checks
+  BEGIN
+    v_date  := COALESCE(NULLIF(p_quotation->>'quotation_date', '')::DATE, CURRENT_DATE);
+    v_valid := COALESCE(NULLIF(p_quotation->>'valid_until', '')::DATE, v_date + 30);
+  EXCEPTION WHEN others THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation date or valid-until date is not a real date.';
+  END;
+  IF v_valid < v_date THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Valid Until cannot be before the quotation date.';
+  END IF;
+  IF v_date > CURRENT_DATE + 1 OR v_date < CURRENT_DATE - 3650 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation date must be today or a past date.';
+  END IF;
+  IF v_valid > v_date + 366 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Valid Until can be at most one year after the quotation date.';
+  END IF;
+  IF length(v_phone) NOT IN (0, 10) THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The mobile number must have 10 digits (or be left empty).';
+  END IF;
+  IF length(COALESCE(p_quotation->>'customer_name', '')) > 120 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The customer name is too long.';
+  END IF;
+  IF v_gstin IS NOT NULL AND v_gstin !~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$' THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The GSTIN "%" is not a valid 15-character GSTIN.', v_gstin;
+  END IF;
+  IF v_sale_type NOT IN ('RETAIL', 'WHOLESALE') THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Selling type must be Retail or Wholesale.';
+  END IF;
+  IF v_delivery < 0 OR v_delivery > 99999999.99 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Delivery charges must be ₹0 or more.';
+  END IF;
+  IF v_old_mode NOT IN ('exclusive', 'inclusive') THEN
+    v_old_mode := 'exclusive';
+  END IF;
+  IF NOT v_old_gst THEN v_old_rate := 0; END IF;
+  IF v_dtype NOT IN ('FIXED', 'PERCENT') OR v_dvalue < 0 OR (v_dtype = 'PERCENT' AND v_dvalue > 100) THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The discount is not valid.';
+  END IF;
+  IF jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: Add at least one item to the quotation.';
+  END IF;
+  IF jsonb_array_length(p_items) > 500 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: A quotation can have at most 500 lines.';
+  END IF;
+
+  -- Line checks + subtotal; each line gets its GST (its own, or the old whole-quotation setting).
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_name := trim(COALESCE(v_line->>'name', ''));
+    BEGIN
+      v_qty   := COALESCE(NULLIF(v_line->>'quantity', '')::NUMERIC, 0);
+      v_rate  := COALESCE(NULLIF(v_line->>'rate', '')::NUMERIC, -1);
+      v_grate := COALESCE(NULLIF(v_line->>'gst_rate', '')::NUMERIC, v_old_rate);
+    EXCEPTION WHEN others THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" has a quantity, rate or GST that is not a number.', COALESCE(NULLIF(v_name, ''), 'An item');
+    END;
+    v_gmode := lower(COALESCE(NULLIF(v_line->>'tax_mode', ''), v_old_mode));
+    IF v_name = '' THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: Every line needs an item name.';
+    END IF;
+    IF v_qty <= 0 OR v_qty > 1000000 THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" needs a quantity greater than 0.', v_name;
+    END IF;
+    IF v_rate < 0 OR v_rate > 99999999.99 THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" needs a rate of 0 or more.', v_name;
+    END IF;
+    IF v_grate < 0 OR v_grate > 100 THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" needs a GST rate between 0 and 100%%.', v_name;
+    END IF;
+    IF v_gmode NOT IN ('inclusive', 'exclusive') THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" must be GST Inclusive or Exclusive.', v_name;
+    END IF;
+    IF COALESCE(upper(NULLIF(v_line->>'price_type', '')), v_sale_type) NOT IN ('RETAIL', 'WHOLESALE') THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" has an unknown price type.', v_name;
+    END IF;
+    IF (NULLIF(v_line->>'price_tier_id', '') IS NOT NULL OR upper(COALESCE(v_line->>'sell_type', '')) = 'PACKAGED')
+       AND v_qty <> trunc(v_qty) THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: "%" is sold in whole units; use a whole number.', v_name;
+    END IF;
+    v_sub := v_sub + v_qty * v_rate;
+    v_lines := v_lines || (v_line || jsonb_build_object('gst_rate', round(v_grate, 2), 'tax_mode', v_gmode,
+      'price_type', COALESCE(upper(NULLIF(v_line->>'price_type', '')), v_sale_type)));
+  END LOOP;
+  v_sub := round(v_sub, 2);
+  IF v_sub > 99999999.99 THEN
+    RAISE EXCEPTION 'INVALID_QUOTATION: The quotation total is too large.';
+  END IF;
+
+  -- Discount (before GST)
+  v_disc := CASE WHEN v_dtype = 'PERCENT' THEN round(v_sub * v_dvalue / 100, 2) ELSE round(v_dvalue, 2) END;
+  v_disc := LEAST(v_sub, GREATEST(0, v_disc));
+
+  -- Coupon (optional): checked against the coupon's own rules, never counted as used here.
+  IF v_ccode IS NOT NULL THEN
+    IF v_id IS NOT NULL THEN
+      SELECT upper(coupon_code), coupon_percentage INTO v_old_code, v_old_pct FROM public.quotations WHERE id = v_id;
+    END IF;
+    SELECT * INTO v_coupon FROM public.coupons WHERE upper(code) = v_ccode;
+    IF v_old_code IS NOT DISTINCT FROM v_ccode AND v_old_pct > 0 THEN
+      v_cpct := v_old_pct;
+      IF v_coupon.id IS NOT NULL AND COALESCE(v_coupon.min_order_value, 0) > 0 AND v_sub < v_coupon.min_order_value THEN
+        RAISE EXCEPTION 'COUPON_INVALID: % needs a minimum order of ₹%. Remove the coupon or add items.', v_ccode, to_char(v_coupon.min_order_value, 'FM999999990.00');
+      END IF;
+    ELSE
+      v_problem := public.rnr_coupon_problem(v_coupon, v_sub, v_phone);
+      IF v_problem IS NOT NULL THEN
+        RAISE EXCEPTION 'COUPON_INVALID: %: %', v_ccode, v_problem;
+      END IF;
+      v_cpct := v_coupon.percentage;
+    END IF;
+    v_cdisc := round(v_sub * v_cpct / 100, 2);
+  END IF;
+
+  -- Item GST totals (same rules as a bill).
+  v_calc := public.rnr_bill_calc(v_lines, v_disc + v_cdisc, v_delivery);
+  SELECT array_agg(DISTINCT (l->>'gst_rate')::NUMERIC) FILTER (WHERE (l->>'gst_rate')::NUMERIC > 0),
+         array_agg(DISTINCT l->>'tax_mode') FILTER (WHERE (l->>'gst_rate')::NUMERIC > 0)
+    INTO v_rates, v_modes
+  FROM jsonb_array_elements(v_lines) l;
+
+  IF v_id IS NULL THEN
+    INSERT INTO public.quotations (
+      customer_name, phone, address, customer_gstin, quotation_date, valid_until, status,
+      is_gst, gst_percentage, tax_mode, discount_type, discount_value,
+      subtotal, discount_amount, taxable_amount, gst_amount, grand_total, notes, created_by, updated_by,
+      coupon_code, coupon_percentage, coupon_discount, sale_type, delivery_charge
+    ) VALUES (
+      trim(COALESCE(p_quotation->>'customer_name', '')), v_phone,
+      NULLIF(trim(COALESCE(p_quotation->>'address', '')), ''),
+      v_gstin,
+      v_date, v_valid, 'OPEN',
+      (v_calc->>'gst')::NUMERIC > 0,
+      CASE WHEN COALESCE(array_length(v_rates, 1), 0) = 1 THEN v_rates[1] ELSE 0 END,
+      CASE WHEN COALESCE(array_length(v_modes, 1), 0) = 1 THEN v_modes[1] ELSE 'exclusive' END,
+      v_dtype, v_dvalue,
+      (v_calc->>'subtotal')::NUMERIC, (v_calc->>'discount')::NUMERIC, (v_calc->>'taxable')::NUMERIC,
+      (v_calc->>'gst')::NUMERIC, (v_calc->>'grand_total')::NUMERIC,
+      NULLIF(left(trim(COALESCE(p_quotation->>'notes', '')), 2000), ''),
+      NULLIF(trim(COALESCE(p_actor, '')), ''), NULLIF(trim(COALESCE(p_actor, '')), ''),
+      v_ccode, v_cpct, v_cdisc, v_sale_type, v_delivery
+    ) RETURNING * INTO v_q;
+  ELSE
+    -- Edit in place: the number stays; a converted or cancelled quotation is locked.
+    SELECT * INTO v_q FROM public.quotations WHERE id = v_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'INVALID_QUOTATION: This quotation no longer exists.';
+    END IF;
+    IF v_q.status <> 'OPEN' THEN
+      RAISE EXCEPTION 'QUOTATION_LOCKED: % is % and can no longer be edited.', v_q.quotation_no, lower(v_q.status);
+    END IF;
+    UPDATE public.quotations SET
+      customer_name = trim(COALESCE(p_quotation->>'customer_name', '')),
+      phone = v_phone,
+      address = NULLIF(trim(COALESCE(p_quotation->>'address', '')), ''),
+      customer_gstin = v_gstin,
+      quotation_date = v_date,
+      valid_until = v_valid,
+      is_gst = (v_calc->>'gst')::NUMERIC > 0,
+      gst_percentage = CASE WHEN COALESCE(array_length(v_rates, 1), 0) = 1 THEN v_rates[1] ELSE 0 END,
+      tax_mode = CASE WHEN COALESCE(array_length(v_modes, 1), 0) = 1 THEN v_modes[1] ELSE 'exclusive' END,
+      discount_type = v_dtype, discount_value = v_dvalue,
+      subtotal = (v_calc->>'subtotal')::NUMERIC, discount_amount = (v_calc->>'discount')::NUMERIC,
+      taxable_amount = (v_calc->>'taxable')::NUMERIC, gst_amount = (v_calc->>'gst')::NUMERIC,
+      grand_total = (v_calc->>'grand_total')::NUMERIC,
+      notes = NULLIF(left(trim(COALESCE(p_quotation->>'notes', '')), 2000), ''),
+      updated_by = NULLIF(trim(COALESCE(p_actor, '')), ''),
+      coupon_code = v_ccode, coupon_percentage = v_cpct, coupon_discount = v_cdisc,
+      sale_type = v_sale_type, delivery_charge = v_delivery
+    WHERE id = v_id
+    RETURNING * INTO v_q;
+    DELETE FROM public.quotation_items WHERE quotation_id = v_id;
+  END IF;
+
+  FOR v_line IN SELECT * FROM jsonb_array_elements(v_lines) LOOP
+    v_idx := v_idx + 1;
+    v_cline := v_calc->'lines'->(v_idx - 1);
+    v_qty := (v_line->>'quantity')::NUMERIC;
+    v_rate := round((v_line->>'rate')::NUMERIC, 2);
+    v_item := NULL;
+    v_tier := NULL;
+    IF NULLIF(v_line->>'stock_item_id', '') IS NOT NULL THEN
+      SELECT * INTO v_item FROM public.product_stock_items WHERE id = (v_line->>'stock_item_id')::UUID;
+    END IF;
+    IF v_item.id IS NOT NULL AND NULLIF(v_line->>'price_tier_id', '') IS NOT NULL THEN
+      SELECT * INTO v_tier FROM public.product_price_tiers
+      WHERE id = (v_line->>'price_tier_id')::UUID AND stock_item_id = v_item.id;
+    END IF;
+    v_img := NULLIF(trim(COALESCE(v_line->>'image_url', '')), '');
+    IF v_img IS NOT NULL AND (length(v_img) > 2048 OR v_img !~* '^https?://') THEN v_img := NULL; END IF;
+    INSERT INTO public.quotation_items (
+      quotation_id, line_no, product_id, stock_item_id, price_tier_id, tier_qty_base, sell_type,
+      name, description, quantity, unit, rate, line_total, image_url,
+      gst_rate, tax_mode, hsn_code, price_type, taxable_amount, gst_amount
+    ) VALUES (
+      v_q.id, v_idx,
+      COALESCE(v_item.product_id::TEXT, NULLIF(v_line->>'product_id', '')),
+      v_item.id, v_tier.id, v_tier.qty_base,
+      CASE WHEN v_item.id IS NOT NULL THEN v_item.sell_type ELSE NULL END,
+      left(trim(v_line->>'name'), 200),
+      NULLIF(left(trim(COALESCE(v_line->>'description', '')), 500), ''),
+      v_qty,
+      NULLIF(left(trim(COALESCE(v_line->>'unit', '')), 20), ''),
+      v_rate, round(v_qty * v_rate, 2), v_img,
+      (v_line->>'gst_rate')::NUMERIC, v_line->>'tax_mode',
+      NULLIF(left(trim(COALESCE(v_line->>'hsn_code', '')), 8), ''),
+      v_line->>'price_type',
+      (v_cline->>'taxable')::NUMERIC, (v_cline->>'gst')::NUMERIC
+    );
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'quotation', to_jsonb(v_q),
+    'items', COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY i.line_no) FROM public.quotation_items i WHERE i.quotation_id = v_q.id), '[]'::jsonb)
+  );
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- P11. Sales login passcode (hashed by the app; empty = the server default applies)
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS sales_passcode_hash TEXT;
+
+-- ----------------------------------------------------------------------------
+-- Permissions
+-- ----------------------------------------------------------------------------
+REVOKE ALL ON FUNCTION public.rnr_next_invoice_no() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_peek_invoice_no() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_bill_calc(JSONB, NUMERIC, NUMERIC) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_record_sale(JSONB, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_save_stock_items(UUID, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_save_quotation(JSONB, JSONB, TEXT) TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';
+
+-- Quick check after running:
+--   SELECT public.rnr_peek_invoice_no();                       -- INV-2026-000001 on a fresh counter
+--   SELECT column_name FROM information_schema.columns WHERE table_name = 'products' AND column_name IN ('hsn_code', 'gst_rate', 'gst_mode');
+--   SELECT price_type, count(*) FROM product_price_tiers GROUP BY 1;   -- old rows are RETAIL
+
+-- ============================================================================
+-- Q. NUMBERS LIKE INV-2026-00001 AND QT-2026-00001 (2026-12-22)
+--    (same as supabase_migrations/2026-12-22_five_digit_numbers.sql)
+-- ============================================================================
+-- ============================================================================
+-- AKSHAYA PRODUCTS - NUMBERS LIKE INV-2026-00001 AND QT-2026-00001
+-- 2026-12-22   (run AFTER 2026-12-20_retail_wholesale_gst_invoices.sql)
+--
+-- Run once in Supabase -> SQL Editor -> New query -> paste -> Run.
+-- Safe to run again. No table, column or row is changed or deleted: every invoice and
+-- quotation already saved keeps the number it has.
+--
+-- What it changes, for NEW documents only
+--   Q1. Quotations: QT-<year>-00001 (was QT000001). Counting continues where it is, so after
+--       QT00000004 comes QT-2026-00005. It never restarts, not even in a new year; only the
+--       year in the number changes. It has its own sequence, separate from invoices.
+--   Q2. Invoices: INV-<year>-00001 (was INV-<year>-000001). Counting continues where it is and,
+--       as before, starts again at 1 each year.
+-- Past 99999 both simply grow to 6 digits.
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- Q1. Quotation numbers
+-- ----------------------------------------------------------------------------
+-- A database sequence never gives the same value twice, even to counters saving at the same moment.
+CREATE OR REPLACE FUNCTION public.rnr_next_quotation_no()
+RETURNS TEXT
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_no TEXT;
+BEGIN
+  v_no := nextval('public.quotation_no_seq')::TEXT;
+  RETURN 'QT-' || to_char(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY') || '-' || lpad(v_no, GREATEST(5, length(v_no)), '0');
+END;
+$$;
+
+-- The older styles (QT00000001, QT000001) stay valid beside the new one.
+ALTER TABLE public.quotations DROP CONSTRAINT IF EXISTS quotations_no_format;
+ALTER TABLE public.quotations ADD CONSTRAINT quotations_no_format CHECK (quotation_no ~ '^(QT[0-9]{6,}|QT-[0-9]{4}-[0-9]{5,})$');
+ALTER TABLE public.quotations ALTER COLUMN quotation_no SET DEFAULT public.rnr_next_quotation_no();
+
+-- ----------------------------------------------------------------------------
+-- Q2. Invoice numbers
+-- ----------------------------------------------------------------------------
+-- Same counter and row lock as before; only the number of digits changes.
+CREATE OR REPLACE FUNCTION public.rnr_next_invoice_no()
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_year INTEGER := EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Kolkata'))::INTEGER;  -- the shop's year
+  v_no   BIGINT;
+  v_inv  TEXT;
+BEGIN
+  LOOP
+    INSERT INTO public.invoice_counters (year, last_no) VALUES (v_year, 1)
+    ON CONFLICT (year) DO UPDATE SET last_no = public.invoice_counters.last_no + 1, updated_at = NOW()
+    RETURNING last_no INTO v_no;
+    v_inv := 'INV-' || v_year::TEXT || '-' || lpad(v_no::TEXT, GREATEST(5, length(v_no::TEXT)), '0');
+    -- Never hand out a number an older bill already has.
+    EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE invoice_no = v_inv);
+  END LOOP;
+  RETURN v_inv;
+END;
+$$;
+
+-- What the next invoice will probably be called (shown in Billing; takes nothing).
+-- Skips numbers already used, like the function above, so the preview matches the saved bill.
+CREATE OR REPLACE FUNCTION public.rnr_peek_invoice_no()
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_year INTEGER := EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Kolkata'))::INTEGER;
+  v_no   BIGINT;
+  v_inv  TEXT;
+BEGIN
+  SELECT last_no INTO v_no FROM public.invoice_counters WHERE year = v_year;
+  v_no := COALESCE(v_no, 0);
+  LOOP
+    v_no := v_no + 1;
+    v_inv := 'INV-' || v_year::TEXT || '-' || lpad(v_no::TEXT, GREATEST(5, length(v_no::TEXT)), '0');
+    EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE invoice_no = v_inv);
+  END LOOP;
+  RETURN v_inv;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Permissions (the browser can preview an invoice number, never take one)
+-- ----------------------------------------------------------------------------
+REVOKE ALL ON FUNCTION public.rnr_next_quotation_no() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.rnr_next_invoice_no() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_peek_invoice_no() TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';
+
+-- Quick check after running:
+--   SELECT public.rnr_peek_invoice_no();   -- INV-2026-0000N (5 digits), takes nothing
+
+
+-- ----------------------------------------------------------------------------
+-- R. CUSTOMER EMAIL (same as supabase_migrations/2026-12-22d_customer_email.sql)
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.customer_profiles ADD COLUMN IF NOT EXISTS email TEXT;
+
+NOTIFY pgrst, 'reload schema';
+
+
+-- ============================================================================
+-- S. ONE INVOICE NUMBER FOR BILLS, ADVANCE ORDERS AND CREDITS (2026-12-23)
+--    (same as supabase_migrations/2026-12-23_one_invoice_number.sql)
+-- ============================================================================
+-- AKSHAYA PRODUCTS - ONE INVOICE NUMBER FOR BILLS, ADVANCE ORDERS AND CREDITS
+-- 2026-12-23   (run AFTER 2026-12-22_five_digit_numbers.sql)
+--
+-- Run once in Supabase -> SQL Editor -> New query -> paste -> Run.
+-- Safe to run again. It only adds three functions: no table, column or row is changed or
+-- deleted, and every number already given out stays as it is.
+--
+--   R1. rnr_save_advance_order    An advance order takes the next INV number from the same counter
+--                                 as normal and credit bills, when it is saved.
+--   R2. rnr_settle_advance        Receiving the balance turns that same bill into the tax invoice.
+--                                 It keeps its number and its record id. Stock is taken here, once.
+--   R3. rnr_record_credit_payment Part or full payment of a credit bill. The number never changes.
+--
+-- Advance orders saved earlier with a DEP number are not touched: they are settled the way they
+-- always were, and get their invoice number at that moment.
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- R1. Save an advance order (all-or-nothing)
+--   p_order   : the bill, as for rnr_record_sale (client_ref is required: the same client_ref
+--               never saves twice, it returns the first advance order)
+--   p_items   : the lines (saved with the order; stock is only taken when the balance is received)
+--   p_advance : { expected_delivery_date, remarks }
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_save_advance_order(
+  p_order   JSONB,
+  p_items   JSONB,
+  p_advance JSONB DEFAULT '{}'::jsonb,
+  p_actor   TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_client  TEXT := NULLIF(trim(COALESCE(p_order->>'client_ref', '')), '');
+  v_ord     JSONB := p_order;
+  v_order   public.orders;
+  v_total   NUMERIC := round(COALESCE(NULLIF(p_order->>'total', '')::NUMERIC, 0), 2);
+  v_deposit NUMERIC := round(COALESCE(NULLIF(p_order->>'amount_paid', '')::NUMERIC, 0), 2);
+  v_calc    JSONB;
+  v_disc    NUMERIC;
+  v_invoice TEXT;
+  v_cols    TEXT;
+  v_redeem  JSONB;
+BEGIN
+  IF v_client IS NULL THEN
+    RAISE EXCEPTION 'INVALID_SALE: a bill reference is required';
+  END IF;
+  IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'INVALID_SALE: The advance order has no items.';
+  END IF;
+
+  -- Two clicks on Save wait here; the second one gets the first one's advance order back.
+  PERFORM pg_advisory_xact_lock(hashtext('rnr_sale:' || v_client));
+  SELECT * INTO v_order FROM public.orders WHERE client_ref = v_client LIMIT 1;
+  IF FOUND THEN
+    RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', true);
+  END IF;
+
+  IF COALESCE(p_order->>'tax_version', '') = '2' THEN
+    v_disc := COALESCE(NULLIF(p_order->'split_details'->>'manual_discount', '')::NUMERIC, 0)
+            + COALESCE(NULLIF(p_order->'split_details'->>'coupon_discount', '')::NUMERIC, 0);
+    v_calc := public.rnr_bill_calc(p_items, v_disc, COALESCE(NULLIF(p_order->>'delivery_charge', '')::NUMERIC, 0));
+    IF abs(v_total - (v_calc->>'grand_total')::NUMERIC) > 0.005 THEN
+      RAISE EXCEPTION 'INVALID_TOTALS: The bill total ₹% does not match the item prices, GST and discounts (₹%). Refresh billing and try again.',
+        to_char(v_total, 'FM999999990.00'), to_char((v_calc->>'grand_total')::NUMERIC, 'FM999999990.00');
+    END IF;
+  END IF;
+  IF v_deposit <= 0 OR v_deposit > v_total THEN
+    RAISE EXCEPTION 'INVALID_SALE: The deposit must be more than 0 and not more than the order total.';
+  END IF;
+
+  -- Everything checked: take the number, inside this transaction (a failed save gives it back).
+  v_invoice := public.rnr_next_invoice_no();
+  v_ord := v_ord || jsonb_build_object(
+    'invoice_no', v_invoice,
+    'order_type', 'ADVANCE',
+    'is_advance', true,
+    'status', 'PENDING',
+    'items', p_items,
+    'total', v_total,
+    'amount_paid', v_deposit,
+    'cash_received', v_deposit,
+    'balance_due', v_total - v_deposit
+  );
+  SELECT string_agg(quote_ident(c.column_name), ', ') INTO v_cols
+  FROM information_schema.columns c
+  WHERE c.table_schema = 'public' AND c.table_name = 'orders'
+    AND v_ord ? c.column_name
+    AND c.is_generated = 'NEVER';
+  EXECUTE format(
+    'INSERT INTO public.orders (%1$s) SELECT %1$s FROM jsonb_populate_record(NULL::public.orders, $1) RETURNING *',
+    v_cols
+  ) INTO v_order USING v_ord;
+
+  -- The deposit record, tied to the bill by the same number.
+  INSERT INTO public.advance_orders (
+    deposit_id, invoice_number, customer_name, phone, address, product_name, products,
+    total_amount, deposit_amount, expected_delivery_date, remarks, status, created_at
+  ) VALUES (
+    v_invoice, v_invoice, v_order.customer_name, COALESCE(v_order.phone, ''), COALESCE(v_order.address, ''),
+    COALESCE(p_items->0->>'name', 'Item'), p_items,
+    v_total, v_deposit,
+    COALESCE(NULLIF(p_advance->>'expected_delivery_date', '')::DATE, (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE + 7),
+    COALESCE(p_advance->>'remarks', ''), 'pending_deposit', v_order.created_at
+  );
+
+  -- The coupon is counted now, once for this number. Raises (and undoes everything) if not valid.
+  v_redeem := public.rnr_redeem_coupon_for_order(p_order, v_order, NULL);
+
+  RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', false, 'coupon', v_redeem);
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- R2. Receive the balance of an advance order
+--   Works on advance orders saved by R1. The open bill is replaced by the final one in a single
+--   step, through the normal sale function (checks GST and totals, locks and takes the stock).
+--   Same invoice number, same record id. If anything fails, the advance order stays open.
+--   Settling twice returns the first result and takes no stock again.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_settle_advance(
+  p_invoice TEXT,
+  p_order   JSONB,
+  p_items   JSONB,
+  p_actor   TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_invoice TEXT := NULLIF(trim(COALESCE(p_invoice, '')), '');
+  v_adv     public.advance_orders;
+  v_old     public.orders;
+  v_new     public.orders;
+  v_sale    JSONB;
+BEGIN
+  SELECT * INTO v_adv FROM public.advance_orders WHERE deposit_id = v_invoice FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INVALID_SALE: Advance order % was not found.', COALESCE(v_invoice, '');
+  END IF;
+  SELECT * INTO v_old FROM public.orders WHERE invoice_no = v_invoice FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INVALID_SALE: The bill of advance order % was not found.', v_invoice;
+  END IF;
+  IF upper(COALESCE(v_old.status, '')) = 'COMPLETED' THEN
+    RETURN jsonb_build_object('order', to_jsonb(v_old), 'duplicate', true);
+  END IF;
+  IF upper(COALESCE(v_old.status, '')) = 'CANCELLED' OR v_adv.status = 'cancelled' THEN
+    RAISE EXCEPTION 'INVALID_SALE: Advance order % is cancelled.', v_invoice;
+  END IF;
+  IF abs(COALESCE(NULLIF(p_order->>'total', '')::NUMERIC, -1) - v_old.total) > 0.005 THEN
+    RAISE EXCEPTION 'INVALID_TOTALS: The final bill (₹%) does not match advance order % (₹%). Refresh and try again.',
+      COALESCE(p_order->>'total', '0'), v_invoice, to_char(v_old.total, 'FM999999990.00');
+  END IF;
+
+  DELETE FROM public.orders WHERE id = v_old.id;
+  v_sale := public.rnr_record_sale(
+    p_order || jsonb_build_object(
+      'id', v_old.id,
+      'invoice_no', v_invoice,
+      'client_ref', v_old.client_ref,
+      'coupon_code', v_old.coupon_code,
+      'notes', v_old.notes,
+      'reference_number', v_old.reference_number,
+      'deposit_amount', v_old.amount_paid,
+      'split_details', COALESCE(p_order->'split_details', '{}'::jsonb)
+                       || jsonb_build_object('advance_booked_at', v_old.created_at)
+    ),
+    p_items,
+    p_actor
+  );
+  v_new := jsonb_populate_record(NULL::public.orders, v_sale->'order');
+
+  UPDATE public.advance_orders
+     SET status = 'completed',
+         deposit_amount = v_new.total,
+         completed_order_id = v_new.id::TEXT,
+         invoice_number = v_invoice,
+         completed_at = NOW(),
+         updated_at = NOW()
+   WHERE id = v_adv.id;
+
+  RETURN v_sale;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- R3. Receive money against a credit bill (part or full)
+--   p_amount : what is paid now; empty = the whole balance
+--   p_mode   : CASH | GPAY | SPLIT (p_cash + p_gpay must add up to p_amount)
+--   p_key    : retry key; the same key is never counted twice
+--   Every payment is kept in split_details.credit_payments. split_details.settle holds the running
+--   cash / GPay totals the invoices and analytics already read.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.rnr_record_credit_payment(
+  p_order_id TEXT,
+  p_mode     TEXT DEFAULT 'CASH',
+  p_amount   NUMERIC DEFAULT NULL,
+  p_cash     NUMERIC DEFAULT 0,
+  p_gpay     NUMERIC DEFAULT 0,
+  p_key      TEXT DEFAULT NULL,
+  p_actor    TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_order   public.orders;
+  v_mode    TEXT := upper(COALESCE(NULLIF(trim(p_mode), ''), 'CASH'));
+  v_details JSONB;
+  v_list    JSONB;
+  v_total   NUMERIC;
+  v_paid    NUMERIC;
+  v_balance NUMERIC;
+  v_amount  NUMERIC;
+  v_cash    NUMERIC;
+  v_gpay    NUMERIC;
+  v_all_c   NUMERIC;
+  v_all_g   NUMERIC;
+  v_left    NUMERIC;
+  v_at      TEXT := to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+BEGIN
+  SELECT * INTO v_order FROM public.orders
+  WHERE id::TEXT = p_order_id OR invoice_no = p_order_id
+  ORDER BY (id::TEXT = p_order_id) DESC
+  LIMIT 1
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INVALID_PAYMENT: Credit bill % was not found.', p_order_id;
+  END IF;
+  v_details := COALESCE(v_order.split_details, '{}'::jsonb);
+  v_list := COALESCE(v_details->'credit_payments', '[]'::jsonb);
+
+  IF NULLIF(p_key, '') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM jsonb_array_elements(v_list) e WHERE e->>'key' = p_key) THEN
+    RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', true);
+  END IF;
+  IF NOT (v_order.is_credit OR upper(COALESCE(v_order.payment_mode, '')) = 'CREDIT'
+          OR upper(COALESCE(v_order.payment_method, '')) = 'CREDIT') THEN
+    RAISE EXCEPTION 'INVALID_PAYMENT: % is not a credit bill.', v_order.invoice_no;
+  END IF;
+  IF upper(COALESCE(v_order.status, '')) = 'CANCELLED' THEN
+    RAISE EXCEPTION 'INVALID_PAYMENT: % is cancelled.', v_order.invoice_no;
+  END IF;
+  IF upper(COALESCE(v_order.status, '')) = 'COMPLETED' OR v_order.credit_status = 'paid' THEN
+    RAISE EXCEPTION 'INVALID_PAYMENT: % is already fully paid.', v_order.invoice_no;
+  END IF;
+  IF v_mode NOT IN ('CASH', 'GPAY', 'SPLIT') THEN
+    RAISE EXCEPTION 'INVALID_PAYMENT: Unknown payment method %.', p_mode;
+  END IF;
+
+  v_total   := COALESCE(NULLIF(v_order.total, 0), v_order.grand_total, 0);
+  v_paid    := COALESCE(v_order.amount_paid, 0);
+  v_balance := GREATEST(0, round(v_total - v_paid, 2));
+  v_amount  := round(COALESCE(p_amount, v_balance), 2);
+  IF v_amount <= 0 OR v_amount > v_balance THEN
+    RAISE EXCEPTION 'INVALID_PAYMENT: Enter an amount between ₹0.01 and the balance of ₹%.', to_char(v_balance, 'FM999999990.00');
+  END IF;
+  IF v_mode = 'SPLIT' THEN
+    v_cash := round(COALESCE(p_cash, 0), 2);
+    v_gpay := round(COALESCE(p_gpay, 0), 2);
+    IF v_cash < 0 OR v_gpay < 0 OR v_cash + v_gpay <> v_amount THEN
+      RAISE EXCEPTION 'INVALID_PAYMENT: Cash + GPay must add up to ₹%.', to_char(v_amount, 'FM999999990.00');
+    END IF;
+  ELSIF v_mode = 'GPAY' THEN
+    v_cash := 0; v_gpay := v_amount;
+  ELSE
+    v_cash := v_amount; v_gpay := 0;
+  END IF;
+
+  v_list := v_list || jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    'at', v_at, 'mode', v_mode, 'cash', v_cash, 'gpay', v_gpay, 'amount', v_amount,
+    'by', NULLIF(trim(COALESCE(p_actor, '')), ''), 'key', NULLIF(p_key, ''))));
+  SELECT COALESCE(SUM((e->>'cash')::NUMERIC), 0), COALESCE(SUM((e->>'gpay')::NUMERIC), 0)
+    INTO v_all_c, v_all_g FROM jsonb_array_elements(v_list) e;
+  v_left := round(v_balance - v_amount, 2);
+
+  UPDATE public.orders
+     SET amount_paid    = v_paid + v_amount,
+         cash_received  = v_paid + v_amount,
+         balance_due    = v_left,
+         status         = CASE WHEN v_left = 0 THEN 'COMPLETED' ELSE status END,
+         credit_status  = CASE WHEN v_left = 0 THEN 'paid' ELSE 'outstanding' END,
+         credit_paid_at = CASE WHEN v_left = 0 THEN NOW() ELSE credit_paid_at END,
+         updated_at     = NOW(),
+         split_details  = v_details || jsonb_build_object(
+           'credit_payments', v_list,
+           'settle', jsonb_build_object(
+             'mode', CASE WHEN v_all_c > 0 AND v_all_g > 0 THEN 'SPLIT' WHEN v_all_g > 0 THEN 'GPAY' ELSE 'CASH' END,
+             'cash', v_all_c, 'gpay', v_all_g, 'amount', v_all_c + v_all_g, 'at', v_at))
+   WHERE id = v_order.id
+  RETURNING * INTO v_order;
+
+  RETURN jsonb_build_object('order', to_jsonb(v_order), 'duplicate', false);
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Permissions (same model as rnr_record_sale: the app calls these from its server)
+-- ----------------------------------------------------------------------------
+REVOKE ALL ON FUNCTION public.rnr_save_advance_order(JSONB, JSONB, JSONB, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.rnr_settle_advance(TEXT, JSONB, JSONB, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.rnr_record_credit_payment(TEXT, TEXT, NUMERIC, NUMERIC, NUMERIC, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rnr_save_advance_order(JSONB, JSONB, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_settle_advance(TEXT, JSONB, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rnr_record_credit_payment(TEXT, TEXT, NUMERIC, NUMERIC, NUMERIC, TEXT, TEXT) TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';
+
+-- Quick check after running (should list the three functions):
+--   SELECT proname FROM pg_proc WHERE proname IN ('rnr_save_advance_order', 'rnr_settle_advance', 'rnr_record_credit_payment');
+
+
+-- ----------------------------------------------------------------------------
+-- Z. AKSHAYA: customer-wise rates + anniversaries (same as supabase_migrations/2026-12-29_customer_rates.sql)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.customer_rates (
+  id            BIGSERIAL PRIMARY KEY,
+  sale_channel  TEXT NOT NULL DEFAULT 'retail',
+  phone         TEXT NOT NULL,
+  customer_name TEXT,
+  product_id    TEXT NOT NULL,
+  rate          NUMERIC(12,2) NOT NULL CHECK (rate >= 0),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (sale_channel, phone, product_id)
+);
 ALTER TABLE public.customer_rates ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Allow all" ON public.customer_rates;
-CREATE POLICY "Allow all" ON public.customer_rates FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Allow all customer rates" ON public.customer_rates;
+CREATE POLICY "Allow all customer rates" ON public.customer_rates FOR ALL USING (true) WITH CHECK (true);
+CREATE INDEX IF NOT EXISTS idx_customer_rates_phone ON public.customer_rates (phone);
 
--- Everything except inventory is kept per counter: expenses and coupons too.
-ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS sale_channel TEXT NOT NULL DEFAULT 'retail';
-ALTER TABLE public.coupons  ADD COLUMN IF NOT EXISTS sale_channel TEXT NOT NULL DEFAULT 'retail';
-
--- Sample wholesale rates per kg (edit any time in Inventory).
-UPDATE public.products SET wholesale_price = v.rate
-FROM (VALUES
-  ('AP-PG',  145),
-  ('AP-LGC', 118),
-  ('AP-WG',   98),
-  ('AP-PSO', 126),
-  ('AP-WSO',  96)
-) AS v(sku, rate)
-WHERE public.products.sku = v.sku AND public.products.wholesale_price IS NULL;
-
--- GPay number = proprietor's phone number
-ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS gpay_number TEXT;
-UPDATE public.store_settings SET gpay_number = '90032 81076' WHERE id = 1 AND COALESCE(gpay_number, '') = '';
+-- Anniversaries: a second occasion date on the customer profile.
+ALTER TABLE public.customer_profiles ADD COLUMN IF NOT EXISTS anniversary_date DATE;

@@ -12,26 +12,12 @@ export interface PrintPrefs {
 }
 
 const DEFAULT_PREFS: PrintPrefs = { paper: "thermal", size: "80" };
-const OLD_PREFS_KEYS = ["mrblack_print_prefs", "hm_boutique_print_prefs"];
-const prefsKey = () => {
-  let channel = "retail";
-  try { channel = localStorage.getItem("akshaya_sale_channel") === "wholesale" ? "wholesale" : "retail"; } catch {}
-  return channel === "wholesale" ? "akshaya_print_prefs:wholesale" : "akshaya_print_prefs";
-};
-/** Moves print settings saved under the previous shop's keys to the Retail counter, then deletes the old keys. */
-function migrateOldPrefs() {
-  try {
-    const old = OLD_PREFS_KEYS.map(k => localStorage.getItem(k)).find(Boolean);
-    if (old && !localStorage.getItem("akshaya_print_prefs")) localStorage.setItem("akshaya_print_prefs", old);
-    OLD_PREFS_KEYS.forEach(k => localStorage.removeItem(k));
-  } catch {}
-}
+const PREFS_STORAGE_KEY = "akshaya_print_prefs";
 
 export function getStoredPrintPrefs(): PrintPrefs {
   if (typeof window === "undefined") return DEFAULT_PREFS;
   try {
-    migrateOldPrefs();
-    const raw = localStorage.getItem(prefsKey());
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (
@@ -48,7 +34,7 @@ export function getStoredPrintPrefs(): PrintPrefs {
 export function saveStoredPrintPrefs(prefs: PrintPrefs) {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(prefsKey(), JSON.stringify(prefs));
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
   } catch (e) {}
 }
 
@@ -57,6 +43,8 @@ export interface PrintSettingsModalProps {
   onClose: () => void;
   order: any | null;
   onPrintComplete?: () => void;
+  /** Print another document (e.g. a quotation) in the same design: its title and extra lines. */
+  doc?: { title: string; meta?: { label: string; value: string }[]; hidePayment?: boolean; notes?: string | null } | null;
 }
 
 export default function PrintSettingsModal({
@@ -64,11 +52,13 @@ export default function PrintSettingsModal({
   onClose,
   order,
   onPrintComplete,
+  doc = null,
 }: PrintSettingsModalProps) {
   const [printPrefs, setPrintPrefs] = useState<PrintPrefs>(DEFAULT_PREFS);
   const [isPrinting, setIsPrinting] = useState(false);
   const [activePrintJob, setActivePrintJob] = useState<{
     order: any;
+    doc: PrintSettingsModalProps["doc"];
     paper: "thermal" | "a4";
     size: "58" | "80" | "a4" | "a5";
   } | null>(null);
@@ -161,6 +151,7 @@ export default function PrintSettingsModal({
     setIsPrinting(true);
     setActivePrintJob({
       order: normalized,
+      doc,
       paper: printPrefs.paper,
       size: printPrefs.size,
     });
@@ -184,15 +175,15 @@ export default function PrintSettingsModal({
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[500] flex items-center justify-center p-4 animate-in fade-in duration-200 no-print">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden transform scale-100 animate-in zoom-in-95 duration-200 border border-neutral-200">
             {/* Header */}
-            <div className="bg-gradient-to-br from-[#EEF4FF] via-white to-[#DCE7FD] px-5 py-4 flex items-center justify-between border-b border-[#2F6FED]/30">
+            <div className="bg-gradient-to-br from-[#E6EEFD] via-white to-[#DCE7FD] px-5 py-4 flex items-center justify-between border-b border-[#2F6FED]/30">
               <h3 className="font-black text-black text-sm uppercase tracking-wider flex items-center gap-2">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#DCE7FD] via-[#2F6FED] to-[#1D4ED8] text-black"><Printer className="w-4 h-4" /></span>
-                Print Settings
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#D4E1FB] via-[#2F6FED] to-[#002A9A] text-black"><Printer className="w-4 h-4" /></span>
+                {doc ? `Print ${doc.title.toLowerCase()}` : "Print Settings"}
               </h3>
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#1D4ED8] hover:border-[#1D4ED8] hover:text-white transition-colors cursor-pointer"
+                className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#002A9A] hover:border-[#002A9A] hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -220,7 +211,7 @@ export default function PrintSettingsModal({
                     }
                     className={`flex flex-col items-center p-3 rounded-xl border-2 transition-all cursor-pointer ${
                       printPrefs.paper === "thermal"
-                        ? "border-[#1D4ED8] bg-[#2F6FED]/5 text-shop"
+                        ? "border-[#002A9A] bg-[#2F6FED]/5 text-shop"
                         : "border-neutral-200 hover:border-neutral-300 text-neutral-600"
                     }`}
                   >
@@ -240,7 +231,7 @@ export default function PrintSettingsModal({
                     }
                     className={`flex flex-col items-center p-3 rounded-xl border-2 transition-all cursor-pointer ${
                       printPrefs.paper === "a4"
-                        ? "border-[#1D4ED8] bg-[#2F6FED]/5 text-shop"
+                        ? "border-[#002A9A] bg-[#2F6FED]/5 text-shop"
                         : "border-neutral-200 hover:border-neutral-300 text-neutral-600"
                     }`}
                   >
@@ -264,7 +255,7 @@ export default function PrintSettingsModal({
                         }
                         className={`py-2 rounded-lg border-2 font-bold text-xs transition-all cursor-pointer ${
                           printPrefs.size === "58"
-                            ? "border-[#1D4ED8] bg-[#2F6FED]/5 text-shop"
+                            ? "border-[#002A9A] bg-[#2F6FED]/5 text-shop"
                             : "border-neutral-200 hover:border-neutral-300 text-neutral-600"
                         }`}
                       >
@@ -277,7 +268,7 @@ export default function PrintSettingsModal({
                         }
                         className={`py-2 rounded-lg border-2 font-bold text-xs transition-all cursor-pointer ${
                           printPrefs.size === "80"
-                            ? "border-[#1D4ED8] bg-[#2F6FED]/5 text-shop"
+                            ? "border-[#002A9A] bg-[#2F6FED]/5 text-shop"
                             : "border-neutral-200 hover:border-neutral-300 text-neutral-600"
                         }`}
                       >
@@ -293,7 +284,7 @@ export default function PrintSettingsModal({
                         }
                         className={`py-2 rounded-lg border-2 font-bold text-xs transition-all cursor-pointer ${
                           printPrefs.size === "a4"
-                            ? "border-[#1D4ED8] bg-[#2F6FED]/5 text-shop"
+                            ? "border-[#002A9A] bg-[#2F6FED]/5 text-shop"
                             : "border-neutral-200 hover:border-neutral-300 text-neutral-600"
                         }`}
                       >
@@ -306,7 +297,7 @@ export default function PrintSettingsModal({
                         }
                         className={`py-2 rounded-lg border-2 font-bold text-xs transition-all cursor-pointer ${
                           printPrefs.size === "a5"
-                            ? "border-[#1D4ED8] bg-[#2F6FED]/5 text-shop"
+                            ? "border-[#002A9A] bg-[#2F6FED]/5 text-shop"
                             : "border-neutral-200 hover:border-neutral-300 text-neutral-600"
                         }`}
                       >
@@ -331,7 +322,7 @@ export default function PrintSettingsModal({
                 type="button"
                 onClick={handlePrintNow}
                 disabled={isPrinting || !order}
-                className="px-6 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider bg-[#1D4ED8] hover:bg-[#2F6FED] text-white shadow-md transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
+                className="px-6 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider bg-[#002A9A] hover:bg-[#2F6FED] text-white shadow-md transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
               >
                 <Printer className="w-4 h-4" />
                 {isPrinting ? "Preparing..." : "Print Now"}
@@ -361,6 +352,10 @@ export default function PrintSettingsModal({
               order={activePrintJob.order}
               paper={activePrintJob.paper}
               size={activePrintJob.size}
+              docTitle={activePrintJob.doc?.title}
+              docMeta={activePrintJob.doc?.meta}
+              hidePayment={activePrintJob.doc?.hidePayment}
+              notes={activePrintJob.doc?.notes}
             />
           </div>,
           document.getElementById("print-root")!

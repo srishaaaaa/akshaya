@@ -101,7 +101,7 @@ const linesOf = (items: any[]): Line[] =>
       kg,
       rate,
       amount: r2(kg * rate),
-      productId: String(it.product_id ?? ""),
+      productId: String(it.stock_item_id || it.product_id || ""),
     };
   });
 
@@ -165,7 +165,6 @@ export default function CustomersCRM({
   const [birthdayDraft, setBirthdayDraft] = useState<string>("");
   const [birthdayMsg, setBirthdayMsg] = useState<string>("");
 
-  const label = channel === "wholesale" ? "Wholesale" : "Retail";
 
   const customers = useMemo<Customer[]>(() => {
     const map = new Map<string, Customer>();
@@ -373,7 +372,7 @@ export default function CustomersCRM({
 
   const selected = selectedPhone ? customers.find((c) => c.phone === selectedPhone) || null : null;
 
-  // Birthday comes from the shared customer profile.
+  // Anniversary comes from the shared customer profile.
   useEffect(() => {
     setBirthday("");
     setBirthdayDraft("");
@@ -431,12 +430,12 @@ export default function CustomersCRM({
     ]);
     downloadBlob(
       buildXlsx({
-        sheetName: `${label} Customers`,
+        sheetName: "Customers",
         headers: ["#", "Name", "Mobile", "Address", "Party GST No.", "Bills", "Kg Bought", "Total Billed (₹)", "Paid (₹)", "Outstanding (₹)", "Open Advances", "Advance Held (₹)", "Special Rates", "Customer Since", "Last Bill"],
         rows,
         widths: [5, 24, 16, 30, 18, 7, 11, 15, 13, 15, 13, 15, 12, 14, 14],
       }),
-      `akshaya-${channel}-customers.xlsx`,
+      `akshaya-customers.xlsx`,
     );
   };
 
@@ -518,8 +517,7 @@ export default function CustomersCRM({
               ["Mobile", `+91 ${selected.phone}`],
               ["Address", selected.address],
               ["Party GST No.", selected.partyGst],
-              ["Birthday", birthday ? fmtDate(birthday) : ""],
-              ["Counter", label],
+              ["Anniversary", birthday ? fmtDate(birthday) : ""],
               ["Customer since", fmtDate(selected.firstAt)],
               ["Last bill", fmtDate(selected.lastAt)],
               ["Bills", liveSales.length],
@@ -551,7 +549,7 @@ export default function CustomersCRM({
             widths: [30, 12, 14, 13, 16, 14],
           },
         ]),
-        `akshaya-${channel}-${selected.phone}-statement.xlsx`,
+        `akshaya-${selected.phone}-statement.xlsx`,
       );
     };
 
@@ -716,7 +714,7 @@ export default function CustomersCRM({
           onClick={() => setSelectedPhone(null)}
           className="flex items-center gap-1.5 text-xs font-bold text-shop hover:underline cursor-pointer"
         >
-          <ArrowLeft className="h-4 w-4" /> All {label.toLowerCase()} customers
+          <ArrowLeft className="h-4 w-4" /> All customers
         </button>
 
         {/* Profile */}
@@ -724,9 +722,6 @@ export default function CustomersCRM({
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-xl font-black text-black truncate">{selected.name || "Unnamed customer"}</h3>
-              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${channel === "wholesale" ? "bg-[#002A9A] text-white" : "bg-[#E6EEFD] text-[#002A9A]"}`}>
-                {label}
-              </span>
               {selected.outstanding > 0 && (
                 <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[10px] font-black uppercase text-rose-700">Credit due</span>
               )}
@@ -746,7 +741,7 @@ export default function CustomersCRM({
             )}
             <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
               <Cake className="h-3.5 w-3.5 text-shop" />
-              <span className="font-semibold text-black/60">Birthday</span>
+              <span className="font-semibold text-black/60">Anniversary</span>
               <input
                 type="date"
                 value={birthdayDraft}
@@ -791,7 +786,7 @@ export default function CustomersCRM({
               onClick={() => onNewBill({ name: selected.name, phone: selected.phone, address: selected.address, partyGst: selected.partyGst })}
               className="rounded-lg bg-[#1D4ED8] px-3 py-2 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#1E3A8A] cursor-pointer"
             >
-              New {label} bill
+              New bill
             </button>
           </div>
         </div>
@@ -963,9 +958,9 @@ export default function CustomersCRM({
 
         {tab === "rates" && (
           <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-            <h4 className="mb-1 text-sm font-black text-black">Customer-wise rates ({label})</h4>
+            <h4 className="mb-1 text-sm font-black text-black">Customer-wise rates</h4>
             <p className="mb-3 text-xs text-black/55">
-              These rates replace the {label.toLowerCase()} list rate whenever you bill this customer on the {label} counter.
+              These special rates replace the list rate whenever you bill this customer.
             </p>
             <CustomerRatesEditor
               channel={channel}
@@ -993,7 +988,7 @@ export default function CustomersCRM({
   return (
     <div className="space-y-5">
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        {tile(Users, filtersOn ? "Customers shown" : `${label} customers`, String(totals.count))}
+        {tile(Users, filtersOn ? "Customers shown" : "Customers", String(totals.count))}
         {tile(IndianRupee, "Total billed", inr(totals.billed))}
         {tile(Package, "Kg bought", kgText(totals.kg))}
         {tile(Wallet, "Outstanding", inr(totals.outstanding), totals.outstanding > 0 ? "text-rose-700" : "")}
@@ -1099,7 +1094,7 @@ export default function CustomersCRM({
         {list.length === 0 ? (
           <p className="px-5 py-10 text-center text-sm font-semibold text-black/50">
             {customers.length === 0
-              ? `No ${label.toLowerCase()} customers yet. They appear here after their first ${label.toLowerCase()} bill.`
+              ? "No customers yet. They appear here after their first bill."
               : "No customers match these filters."}
           </p>
         ) : (

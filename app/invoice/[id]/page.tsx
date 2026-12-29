@@ -27,7 +27,7 @@ export default async function InvoicePage({
 
   if (!order) {
     return (
-      <div className="min-h-screen bg-zinc-50 flex flex-col items-center justify-center p-6 text-center font-sans text-zinc-800">
+      <div className="min-h-dvh bg-zinc-50 flex flex-col items-center justify-center p-6 text-center font-sans text-zinc-800">
         <div className="w-12 h-12 rounded-lg border border-zinc-200 bg-white flex items-center justify-center mb-3 text-zinc-500 shadow-xs">
           <FileText className="w-6 h-6" />
         </div>
@@ -39,7 +39,7 @@ export default async function InvoicePage({
         </p>
         <Link
           href="/pos"
-          className="inline-flex items-center gap-2 px-4 py-2 bg-[#1D4ED8] hover:bg-[#1E3A8A] rounded-md text-white font-medium text-xs transition-colors"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-[#002A9A] hover:bg-[#001F73] rounded-md text-white font-medium text-xs transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
         </Link>
@@ -60,7 +60,6 @@ export default async function InvoicePage({
     ord.credit_status === "paid" ||
     totals.balance === 0;
   const isCreditUnsettled = isCredit && !isSettled;
-  const invoiceTitle = isCreditUnsettled ? "CREDIT INVOICE" : isAdvance && !isSettled ? "ADVANCE RECEIPT" : "INVOICE";
 
   const grandTotalNum = Number(order.grand_total) || 0;
   const subtotalNum = Number(order.subtotal) || 0;
@@ -110,7 +109,7 @@ export default async function InvoicePage({
 
   return (
     <div
-      className={`min-h-screen bg-zinc-100/70 text-zinc-900 font-sans ${
+      className={`min-h-dvh bg-zinc-100/70 text-zinc-900 font-sans ${
         isEmbed ? "p-2 sm:p-4" : "py-8 px-3 sm:px-6"
       } flex flex-col items-center print:bg-white print:p-0 print:m-0`}
     >

@@ -1,5 +1,6 @@
 "use client";
 
+import { saleCustomerName } from "@/lib/customerName";
 import { useEffect } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { toast } from "@/lib/toast";
@@ -35,7 +36,7 @@ const markSeen = (key: string) => {
   }
 };
 
-export default function CreditDueNotifier({ channel = "retail" }: { channel?: "retail" | "wholesale" }) {
+export default function CreditDueNotifier() {
   useEffect(() => {
     let cancelled = false;
 
@@ -43,7 +44,7 @@ export default function CreditDueNotifier({ channel = "retail" }: { channel?: "r
       try {
         const { data, error } = await supabase
           .from("orders")
-          .select("*")
+          .select("id, invoice_no, customer_name, total, balance_due, status, credit_status, due_date, credit_due_date")
           .or("payment_method.eq.CREDIT,is_credit.eq.true")
           .neq("status", "COMPLETED");
         if (error || !data || cancelled) return;
@@ -51,8 +52,6 @@ export default function CreditDueNotifier({ channel = "retail" }: { channel?: "r
         const today = todayYmd();
         for (const o of data as any[]) {
           if (String(o.credit_status || "").toLowerCase() === "paid") continue;
-          const orderChannel = o.sale_channel === "wholesale" || /^WS-/i.test(String(o.invoice_no || "")) ? "wholesale" : "retail";
-          if (orderChannel !== channel) continue;
           // Either column may be stale; the most recently saved one is credit_due_date.
           const due = String(o.credit_due_date || o.due_date || "").slice(0, 10);
           if (!due || due > today) continue;
@@ -63,7 +62,7 @@ export default function CreditDueNotifier({ channel = "retail" }: { channel?: "r
 
           const amt = Number(o.balance_due ?? o.total ?? 0);
           const overdue = due < today;
-          const msg = `${overdue ? "Overdue" : "Due today"}: ${o.customer_name || "Customer"} · #${o.invoice_no || o.id} · ₹${amt.toLocaleString("en-IN")}`;
+          const msg = `${overdue ? "Overdue" : "Due today"}: ${saleCustomerName(o.customer_name)} · #${o.invoice_no || o.id} · ₹${amt.toLocaleString("en-IN")}`;
           toast.info(msg);
           try {
             if (typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -95,7 +94,7 @@ export default function CreditDueNotifier({ channel = "retail" }: { channel?: "r
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, [channel]);
+  }, []);
 
   return null;
 }

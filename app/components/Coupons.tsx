@@ -44,18 +44,18 @@ const couponLink = (c: CouponItem, name?: string) => {
   return `${base.replace(/\/+$/, '')}/coupon/${encodeURIComponent(c.code)}${q}`;
 };
 
-const buildMessage = (c: CouponItem, name?: string, channel: 'retail' | 'wholesale' = 'retail') => {
+const buildMessage = (c: CouponItem, name?: string) => {
   const link = couponLink(c, name);
   const who = name && name.trim() ? name.trim() : '';
   const lines = [
     `👑 *${BRAND_EN.toUpperCase()}* 👑`,
-    channel === 'wholesale' ? '_The Akshaya Trade Privilege_' : '_The Akshaya Privilege_',
+    '_A Festive Privilege, just for you_',
     '━━━━━━━━━━━━━━━',
     '',
     who ? `Dear *${who}*,` : 'Dear Valued Customer,',
     c.sent_only ? 'An exclusive privilege, reserved only for you.' : 'An exclusive privilege, curated for you.',
     '',
-    `💎 *${c.percentage}% OFF*${c.min_order_value ? ` on purchases above ${inr(c.min_order_value)}` : ' on your next purchase'}`,
+    `🎁 *${c.percentage}% OFF*${c.min_order_value ? ` on purchases above ${inr(c.min_order_value)}` : ' on your next purchase'}`,
     `🔑 Privilege Code: *${c.code}*`,
   ];
   if (c.expiry_date) lines.push(`⏳ Valid till *${fmtDate(c.expiry_date)}*`);
@@ -68,10 +68,10 @@ const buildMessage = (c: CouponItem, name?: string, channel: 'retail' | 'wholesa
 };
 
 const inputCls =
-  'w-full rounded-xl border border-black/10 bg-white px-3 py-2.5 text-xs font-semibold text-black outline-none transition-colors focus:border-[#2F6FED] focus:ring-2 focus:ring-[#2F6FED]/15 placeholder:font-medium placeholder:text-gray-400';
+  'w-full rounded-xl border border-black/10 bg-white px-3 py-2.5 text-xs font-semibold text-black outline-none transition-colors focus:border-[#2F6FED] focus:ring-2 focus:ring-[#2F6FED]/15 placeholder:font-medium placeholder:text-gray-500';
 const labelCls = 'block text-[9px] font-black uppercase tracking-wider text-black mb-1.5';
 
-export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | 'wholesale' }) {
+export default function Coupons() {
   const [coupons, setCoupons] = useState<CouponItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingCouponId, setEditingCouponId] = useState<number | null>(null);
@@ -88,14 +88,14 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
   const loadCoupons = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await fetchCoupons(channel);
+      const data = await fetchCoupons();
       setCoupons(data as CouponItem[]);
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
     }
-  }, [channel]);
+  }, []);
 
   useEffect(() => {
     void loadCoupons();
@@ -117,7 +117,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
   }, [coupons, filter, search]);
 
   const generateCouponCode = () => {
-    const prefixes = channel === 'wholesale' ? ['WSALE', 'BULK', 'TRADE'] : ['AKSHAYA', 'SAVE', 'FESTIVE', 'WELCOME'];
+    const prefixes = ['AKSHAYA', 'SAVE', 'FESTIVE', 'WELCOME'];
     const p = prefixes[Math.floor(Math.random() * prefixes.length)];
     const num = Math.floor(10 + Math.random() * 90);
     setForm(f => ({ ...f, code: `${p}${num}` }));
@@ -144,7 +144,6 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
       usage_limit: form.usage_limit ? Number(form.usage_limit) : null,
       min_order_value: form.min_order_value ? Number(form.min_order_value) : 0,
       sent_only: form.sent_only,
-      sale_channel: channel,
     });
     if (!res.success) return setError(res.error || 'Failed to save coupon');
 
@@ -183,7 +182,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
 
   /** Opens WhatsApp's contact picker so the coupon can go to any chats, groups or broadcast lists. */
   const shareEveryone = async (c: CouponItem) => {
-    window.open(whatsappUrl(null, buildMessage(c, undefined, channel)), '_blank', 'noopener');
+    window.open(whatsappUrl(null, buildMessage(c)), '_blank', 'noopener');
     await recordCouponSent(c.id, null);
     await loadCoupons();
   };
@@ -201,7 +200,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
     if (digits.length < 10) return setSendError('Enter a valid 10-digit mobile number');
     const res = await recordCouponSent(sendTarget.id, digits);
     if (!res.success) return setSendError(res.error || 'Could not record this send');
-    window.open(whatsappUrl(digits, buildMessage(sendTarget, sendName, channel)), '_blank', 'noopener');
+    window.open(whatsappUrl(digits, buildMessage(sendTarget, sendName)), '_blank', 'noopener');
     setSendTarget(null);
     await loadCoupons();
   };
@@ -221,7 +220,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
         <button
           onClick={() => void loadCoupons()}
           disabled={loading}
-          className="inline-flex items-center gap-2 rounded-xl border-2 border-[#1D4ED8] bg-white px-4 py-2 text-[11px] font-black uppercase tracking-wider text-[#1D4ED8] transition-colors hover:bg-[#1D4ED8]/10 active:scale-95 disabled:opacity-50"
+          className="inline-flex items-center gap-2 rounded-xl border-2 border-[#002A9A] bg-white px-4 py-2 text-[11px] font-black uppercase tracking-wider text-[#002A9A] transition-colors hover:bg-[#002A9A]/10 active:scale-95 disabled:opacity-50"
         >
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
           Refresh
@@ -229,17 +228,17 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
       </div>
 
       {/* METRIC CARDS */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 max-sm:[&>*:first-child]:col-span-2">
         {[
-          { label: 'Total Coupons', value: coupons.length, sub: 'Configured promotional codes', Icon: Tag, color: 'text-black', tile: 'bg-[#2F6FED]/15 text-[#1E3A8A]' },
+          { label: 'Total Coupons', value: coupons.length, sub: 'Configured promotional codes', Icon: Tag, color: 'text-black', tile: 'bg-[#2F6FED]/15 text-[#001F73]' },
           { label: 'Active Coupons', value: coupons.filter(c => c.is_active).length, sub: 'Live & ready at POS checkout', Icon: CheckCircle2, color: 'text-emerald-600', tile: 'bg-[#DCFCE7] text-[#16A34A]' },
           { label: 'Total Redemptions', value: totalUsed, sub: 'Times used on bills', Icon: Repeat, color: 'text-black', tile: 'bg-[#DBEAFE] text-[#2563EB]' },
         ].map(c => (
           <div key={c.label} className="flex items-center justify-between rounded-2xl border border-black/10 bg-white px-4 py-4 shadow-sm">
             <div>
-              <p className="text-[10px] font-black uppercase tracking-wider text-[#1D4ED8]">{c.label}</p>
+              <p className="text-[10px] font-black uppercase tracking-wider text-[#002A9A]">{c.label}</p>
               <p className={`mt-1.5 text-xl font-black ${c.color}`}>{c.value}</p>
-              <p className="text-[10px] font-semibold text-black/50">{c.sub}</p>
+              <p className="text-[10px] font-semibold text-black/65">{c.sub}</p>
             </div>
             <div className={`flex h-10 w-10 items-center justify-center rounded-lg border border-black/5 ${c.tile}`}>
               <c.Icon size={18} />
@@ -293,7 +292,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
                 <button
                   type="button"
                   onClick={generateCouponCode}
-                  className="absolute right-1 top-1/2 -translate-y-1/2 rounded-lg bg-[#1D4ED8] px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-white hover:bg-[#1E3A8A] hover:text-white active:scale-95"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 rounded-lg bg-[#002A9A] px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-white hover:bg-[#001F73] hover:text-white active:scale-95"
                 >
                   Generate
                 </button>
@@ -334,14 +333,14 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
           >
             <span>
               <span className="block text-xs font-black text-black">Only for customers it&apos;s sent to</span>
-              <span className="mt-0.5 block text-[11px] font-medium text-black/60">Works only for the mobile numbers you send it to from this page.</span>
+              <span className="mt-0.5 block text-[11px] font-medium text-black/70">Works only for the mobile numbers you send it to from this page.</span>
             </span>
-            <span className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${form.sent_only ? 'bg-[#1D4ED8]' : 'bg-gray-300'}`}>
+            <span className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${form.sent_only ? 'bg-[#002A9A]' : 'bg-gray-300'}`}>
               <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${form.sent_only ? 'left-[22px]' : 'left-0.5'}`} />
             </span>
           </button>
 
-          <button type="submit" className="w-full rounded-xl bg-[#1D4ED8] py-3 text-xs font-black uppercase tracking-wider text-white shadow-sm hover:brightness-110 active:scale-[0.99] cursor-pointer">
+          <button type="submit" className="w-full rounded-xl bg-[#002A9A] py-3 text-xs font-black uppercase tracking-wider text-white shadow-sm hover:brightness-110 active:scale-[0.99] cursor-pointer">
             {editingCouponId !== null ? 'Update Coupon' : 'Create Coupon'}
           </button>
         </form>
@@ -350,7 +349,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
         <div className="h-fit rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
           <h3 className="mb-4 flex items-center gap-2 text-base font-black text-black">
             All Coupons
-            <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-[#1D4ED8] px-2 text-[10px] font-black text-white">{coupons.length}</span>
+            <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-[#002A9A] px-2 text-[10px] font-black text-white">{coupons.length}</span>
           </h3>
 
           <div className="mb-3 flex flex-wrap gap-2">
@@ -363,7 +362,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
                 key={key}
                 onClick={() => setFilter(key)}
                 className={`rounded-xl border px-3 py-1.5 text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer ${
-                  filter === key ? 'border-[#1D4ED8] bg-[#1D4ED8] text-white' : 'border-black/10 bg-white text-black hover:bg-black/5'
+                  filter === key ? 'border-[#002A9A] bg-[#002A9A] text-white' : 'border-black/10 bg-white text-black hover:bg-black/5'
                 }`}
               >
                 {label} <span className={filter === key ? 'text-white/70' : 'text-gray-500'}>{counts[key]}</span>
@@ -372,7 +371,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
           </div>
 
           <div className="relative mb-4">
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-black/50" />
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-black/65" />
             <input className={`${inputCls} pl-9`} placeholder="Search coupons by code..." value={search} onChange={e => setSearch(e.target.value)} />
           </div>
 
@@ -386,32 +385,12 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
               return (
                 <div
                   key={c.id}
-                  className={`overflow-hidden rounded-2xl border shadow-sm transition-all ${
-                    isEditing ? 'border-[#1D4ED8] bg-white ring-2 ring-[#2F6FED]/30' : 'border-[#C9D6EE] bg-white'
+                  className={`rounded-2xl border p-4 shadow-sm transition-all ${
+                    isEditing ? 'border-[#002A9A] bg-white ring-1 ring-[#2F6FED]/20' : 'border-gray-200 bg-white'
                   }`}
                 >
-                  {/* Sapphire ticket header (matches the customer's coupon) */}
-                  <div className="relative overflow-hidden bg-[radial-gradient(120%_90%_at_0%_0%,#0A3BC2_0%,#002A9A_40%,#001A66_80%,#00103D_100%)] px-4 py-3.5">
-                    <div className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(135deg,rgba(255,255,255,0.04)_0px,rgba(255,255,255,0.04)_1px,transparent_1px,transparent_8px)]" />
-                    <div className="relative flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-[8px] font-semibold uppercase tracking-[0.45em] text-[#C9D6EE]/90">
-                          {c.sent_only ? 'Personal Privilege' : 'Exclusive Privilege'}
-                        </p>
-                        <p className="mt-1 truncate font-mono text-base font-black tracking-[0.25em] text-white">{c.code}</p>
-                      </div>
-                      <p className="shrink-0 bg-gradient-to-b from-white via-[#DCE6F8] to-[#8FA6D4] bg-clip-text font-serif text-3xl font-bold leading-none text-transparent">
-                        {c.percentage}%<span className="ml-1 align-top text-xs font-semibold tracking-[0.25em]">OFF</span>
-                      </p>
-                    </div>
-                  </div>
-                  <div className="relative h-0 border-t border-dashed border-[#C9D6EE]">
-                    <span className="absolute -left-2 -top-2 h-4 w-4 rounded-full border border-[#C9D6EE] bg-[#F7F9FE]" />
-                    <span className="absolute -right-2 -top-2 h-4 w-4 rounded-full border border-[#C9D6EE] bg-[#F7F9FE]" />
-                  </div>
-                  <div className="p-4">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="font-mono text-sm font-black tracking-[0.12em] text-black sr-only">{c.code}</p>
+                    <p className="font-mono text-sm font-black tracking-[0.12em] text-black">{c.code}</p>
                     <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
                       c.is_active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-gray-200 bg-gray-100 text-gray-600'
                     }`}>
@@ -421,7 +400,7 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
                     {!isExpired && isExhausted && <span className="rounded-md bg-orange-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-orange-700">Limit reached</span>}
                   </div>
 
-                  <p className="mt-1.5 text-sm font-black text-[#1D4ED8]">
+                  <p className="mt-1.5 text-sm font-black text-[#002A9A]">
                     {c.percentage}% OFF
                     {c.min_order_value ? <span className="font-semibold text-gray-700"> · min {inr(c.min_order_value)}</span> : null}
                   </p>
@@ -460,13 +439,13 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
                       onClick={() => void handleToggle(c)}
                       title={c.is_active ? 'Click to turn off' : 'Click to turn on'}
                       className={`rounded-xl px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition-colors ${
-                        c.is_active ? 'bg-[#1D4ED8] text-white hover:bg-[#1E3A8A]' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                        c.is_active ? 'bg-[#002A9A] text-white hover:bg-[#001F73]' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                       }`}
                     >
                       {c.is_active ? 'Active' : 'Off'}
                     </button>
                     <button onClick={() => startEdit(c)} title="Edit coupon"
-                      className="rounded-xl border border-gray-200 bg-white p-2 text-gray-700 hover:border-[#1D4ED8] hover:text-shop">
+                      className="rounded-xl border border-gray-200 bg-white p-2 text-gray-700 hover:border-[#002A9A] hover:text-shop">
                       <Edit2 size={15} />
                     </button>
                     <button onClick={() => void handleDelete(c)} title="Delete coupon"
@@ -474,13 +453,12 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
                       <Trash2 size={15} />
                     </button>
                   </div>
-                  </div>
                 </div>
               );
             })}
 
             {visible.length === 0 && !loading && (
-              <div className="py-12 text-center text-xs font-bold text-black/50">
+              <div className="py-12 text-center text-xs font-bold text-black/65">
                 {coupons.length === 0 ? 'No coupons yet. Create your first coupon using the form.' : 'No coupons match this filter.'}
               </div>
             )}
@@ -492,22 +470,22 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
       {sendTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setSendTarget(null)}>
           <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
-            <div className="relative overflow-hidden bg-gradient-to-br from-[#EEF4FF] via-white to-[#DCE7FD] px-5 py-4">
+            <div className="relative overflow-hidden bg-gradient-to-br from-[#E6EEFD] via-white to-[#DCE7FD] px-5 py-4">
               <div className="pointer-events-none absolute -right-10 -top-12 h-36 w-36 rounded-full bg-[#2F6FED]/15 blur-3xl" />
               <div className="relative flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[radial-gradient(120%_90%_at_0%_0%,#0A3BC2_0%,#002A9A_50%,#00103D_100%)] text-[#DCE6F8] shadow-lg shadow-[#002A9A]/30"><Tag size={18} /></span>
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#D4E1FB] via-[#2F6FED] to-[#002A9A] text-black shadow-lg shadow-[#2F6FED]/20"><Tag size={18} /></span>
                   <div>
                     <p className="text-[9px] font-black uppercase tracking-[0.3em] text-[#2F6FED]">Send Privilege</p>
                     <h3 className="font-mono text-lg font-black tracking-[0.12em] text-black">{sendTarget.code}</h3>
                   </div>
                 </div>
-                <button onClick={() => setSendTarget(null)} aria-label="Close" className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#1D4ED8] hover:border-[#1D4ED8] hover:text-white transition-colors cursor-pointer"><X size={16} /></button>
+                <button onClick={() => setSendTarget(null)} aria-label="Close" className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#002A9A] hover:border-[#002A9A] hover:text-white transition-colors cursor-pointer"><X size={16} /></button>
               </div>
               <div className="relative mt-3 flex items-center gap-2 text-[10px] font-black uppercase tracking-wider">
-                <span className="rounded-lg bg-[#002A9A] px-2 py-1 text-white">{sendTarget.percentage}% OFF</span>
-                {sendTarget.min_order_value ? <span className="rounded-lg border border-[#2F6FED]/40 px-2 py-1 text-black/60">Min {inr(sendTarget.min_order_value)}</span> : null}
-                <span className="rounded-lg border border-[#2F6FED]/40 px-2 py-1 text-black/60">{sendTarget.expiry_date ? `Till ${fmtDate(sendTarget.expiry_date)}` : 'No expiry'}</span>
+                <span className="rounded-lg bg-[#2F6FED] px-2 py-1 text-black">{sendTarget.percentage}% OFF</span>
+                {sendTarget.min_order_value ? <span className="rounded-lg border border-[#2F6FED]/40 px-2 py-1 text-black/70">Min {inr(sendTarget.min_order_value)}</span> : null}
+                <span className="rounded-lg border border-[#2F6FED]/40 px-2 py-1 text-black/70">{sendTarget.expiry_date ? `Till ${fmtDate(sendTarget.expiry_date)}` : 'No expiry'}</span>
               </div>
             </div>
             <div className="space-y-4 p-5">
@@ -532,9 +510,9 @@ export default function Coupons({ channel = 'retail' }: { channel?: 'retail' | '
               </div>
               {sendError && <p className="-mt-2 text-xs font-bold text-red-600">{sendError}</p>}
               <div className="rounded-xl bg-[#ECE5DD] p-3">
-                <p className="mb-2 text-[9px] font-black uppercase tracking-wider text-black/60">WhatsApp Preview</p>
+                <p className="mb-2 text-[9px] font-black uppercase tracking-wider text-black/70">WhatsApp Preview</p>
                 <div className="ml-auto max-h-48 max-w-[94%] overflow-y-auto rounded-xl rounded-tr-sm bg-[#DCF8C6] px-3 py-2 shadow-sm">
-                  <pre className="whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-black">{buildMessage(sendTarget, sendName, channel)}</pre>
+                  <pre className="whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-black">{buildMessage(sendTarget, sendName)}</pre>
                 </div>
               </div>
               <button onClick={() => void confirmSend()}

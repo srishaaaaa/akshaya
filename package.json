@@ -1,12 +1,13 @@
 {
-  "name": "SS-Billing",
+  "name": "akshaya-products-pos",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev --webpack",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:unit": "node --experimental-strip-types --import ./tests/unit/ts-resolve.mjs --test tests/unit/*.test.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.1.0",
