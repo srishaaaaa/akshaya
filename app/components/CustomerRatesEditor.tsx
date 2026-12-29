@@ -10,7 +10,19 @@ import {
   type SaleChannel,
 } from "@/app/pos/customerRateActions";
 
-export type RateProduct = { id: string; name: string; price: number };
+export type RateProduct = { id: string; name: string; price: number; /** Category name, for grouping the product lists. */ category?: string };
+
+/** Products grouped by category (A–Z), items A–Z inside each: for <optgroup> lists. */
+export function groupRateProducts(products: RateProduct[]): [string, RateProduct[]][] {
+  const groups = new Map<string, RateProduct[]>();
+  for (const p of products) {
+    const cat = (p.category || "").trim() || "Other";
+    groups.set(cat, [...(groups.get(cat) || []), p]);
+  }
+  return [...groups.entries()]
+    .sort((a, b) => (a[0] === "Other" ? 1 : b[0] === "Other" ? -1 : a[0].localeCompare(b[0])))
+    .map(([cat, list]) => [cat, [...list].sort((a, b) => a.name.localeCompare(b.name))]);
+}
 export type RateCustomer = {
   phone: string;
   name: string;
@@ -298,10 +310,14 @@ export default function CustomerRatesEditor({
             <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Product</span>
             <select className={input} value={pickedProduct} onChange={(e) => setPickedProduct(e.target.value)}>
               <option value="">Select a product…</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({inr(p.price)}/kg)
-                </option>
+              {groupRateProducts(products).map(([cat, list]) => (
+                <optgroup key={cat} label={cat}>
+                  {list.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {inr(p.price)}/kg
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </label>

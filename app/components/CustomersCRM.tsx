@@ -20,7 +20,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import CustomerRatesEditor, { type RateProduct } from "./CustomerRatesEditor";
+import CustomerRatesEditor, { groupRateProducts, type RateProduct } from "./CustomerRatesEditor";
 import type { CustomerRate, SaleChannel } from "@/app/pos/customerRateActions";
 import { getCustomerProfile, saveCustomerBirthday } from "@/app/pos/birthdayActions";
 import { getOrderTotals } from "@/lib/orderTotals";
@@ -1392,10 +1392,14 @@ export default function CustomersCRM({
           </select>
           <select className={control} value={productFilter} onChange={(e) => setProductFilter(e.target.value)} title="Customers who bought this product">
             <option value="">Product: any</option>
-            {products.map((x) => (
-              <option key={x.id} value={x.id}>
-                Bought {x.name}
-              </option>
+            {groupRateProducts(products).map(([cat, list]) => (
+              <optgroup key={cat} label={cat}>
+                {list.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    Bought {x.name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
           <div className="relative">

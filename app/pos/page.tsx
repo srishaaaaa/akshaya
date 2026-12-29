@@ -4151,9 +4151,21 @@ export default function POSBilling() {
     () =>
       catalogForSale("RETAIL")
         .filter((c) => c.pricingMode !== "FIXED")
-        .map((c) => ({ id: rateKeyOf(c), name: [c.name, c.variantName].filter(Boolean).join(" · "), price: Number(c.price) || 0 })),
+        .map((c) => {
+          // Billing entries are named "Product – option"; show the product, plus the option only when it says more than "Loose".
+          const base = catalog.find((p) => p.id === (c.baseId ?? c.id));
+          const productName = base?.name || c.name;
+          const option = String(c.variantName || "").trim();
+          const catRaw = String(base?.category || c.category || "").trim();
+          return {
+            id: rateKeyOf(c),
+            name: option && option.toLowerCase() !== "loose" && option !== productName ? `${productName} · ${option}` : productName,
+            price: Number(c.price) || 0,
+            category: categories.find((k) => k.id === catRaw)?.name || catRaw,
+          };
+        }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [catalog],
+    [catalog, categories],
   );
   // A customer's special rates re-price the lines already on the bill (typed prices are left alone).
   useEffect(() => {
