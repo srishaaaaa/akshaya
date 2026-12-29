@@ -1197,6 +1197,62 @@ export default function CustomersCRM({
 
         {tab === "dashboard" && (
           <>
+            {/* Insights */}
+            <div className="grid items-start gap-4 lg:grid-cols-2">
+              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
+                <h4 className="text-sm font-black text-black">Month by month</h4>
+                <p className="mb-3 text-[11px] text-black/50">Press a month to see its bills.</p>
+                {monthRows.length === 0 ? (
+                  <p className="text-xs font-semibold text-black/50">No bills yet.</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {monthRows.map(([key, m]) => (
+                      <li key={key}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            showMonth(key);
+                            scrollToBills();
+                          }}
+                          className={`w-full rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${monthActive(key) ? "bg-[#E6EEFD]" : "hover:bg-black/[0.03]"}`}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="w-20 shrink-0 font-bold">{monthLabel(key)}</span>
+                            <span className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-black/5">
+                              <span className="absolute inset-y-0 left-0 rounded-full bg-[#2F6FED]" style={{ width: `${Math.max(3, (m.amount / monthMax) * 100)}%` }} />
+                            </span>
+                            <span className="w-24 shrink-0 text-right font-black tabular-nums">{inr(m.amount)}</span>
+                          </div>
+                          <div className="mt-0.5 pl-20 text-[10px] font-semibold text-black/45">
+                            {m.bills} bill{m.bills === 1 ? "" : "s"} · {kgText(m.kg)}
+                          </div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
+                <h4 className="mb-3 text-sm font-black text-black">Buying pattern</h4>
+                <dl className="space-y-2 text-xs">
+                  {[
+                    ["Customer type", TIER_META[tier].label],
+                    ["First bill", fmtDate(selected.firstAt)],
+                    ["Last bill", fmtDate(selected.lastAt)],
+                    ["Buys every", avgGap > 0 ? `${avgGap} days on average` : "—"],
+                    [`Most bought (${pl})`, productRows[0] ? `${productRows[0].name} (${kgText(productRows[0].kg)})` : "—"],
+                    ["Open advances", String(openAdv.length)],
+                    ["Unpaid credit bills", String(dueBills.length)],
+                    ["Coupons used", coupons.length ? coupons.map((b) => b.coupon).join(", ") : "—"],
+                  ].map(([k, v]) => (
+                    <div key={k} className="flex justify-between gap-3 border-b border-black/5 pb-1.5">
+                      <dt className="font-semibold text-black/55">{k}</dt>
+                      <dd className="text-right font-bold text-black">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            </div>
             {/* Bills */}
             <section id="crm-bills" className="scroll-mt-4 overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-5">
@@ -1262,62 +1318,6 @@ export default function CustomersCRM({
               {billTable(shownBills, periodBills.length ? "No bills match these filters." : `No bills in ${pl.toLowerCase()}.`)}
             </section>
 
-            {/* Insights */}
-            <div className="grid gap-4 lg:grid-cols-2">
-              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-                <h4 className="text-sm font-black text-black">Month by month</h4>
-                <p className="mb-3 text-[11px] text-black/50">Press a month to see its bills.</p>
-                {monthRows.length === 0 ? (
-                  <p className="text-xs font-semibold text-black/50">No bills yet.</p>
-                ) : (
-                  <ul className="space-y-1">
-                    {monthRows.map(([key, m]) => (
-                      <li key={key}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            showMonth(key);
-                            scrollToBills();
-                          }}
-                          className={`w-full rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${monthActive(key) ? "bg-[#E6EEFD]" : "hover:bg-black/[0.03]"}`}
-                        >
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="w-20 shrink-0 font-bold">{monthLabel(key)}</span>
-                            <span className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-black/5">
-                              <span className="absolute inset-y-0 left-0 rounded-full bg-[#2F6FED]" style={{ width: `${Math.max(3, (m.amount / monthMax) * 100)}%` }} />
-                            </span>
-                            <span className="w-24 shrink-0 text-right font-black tabular-nums">{inr(m.amount)}</span>
-                          </div>
-                          <div className="mt-0.5 pl-20 text-[10px] font-semibold text-black/45">
-                            {m.bills} bill{m.bills === 1 ? "" : "s"} · {kgText(m.kg)}
-                          </div>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-                <h4 className="mb-3 text-sm font-black text-black">Buying pattern</h4>
-                <dl className="space-y-2 text-xs">
-                  {[
-                    ["Customer type", TIER_META[tier].label],
-                    ["First bill", fmtDate(selected.firstAt)],
-                    ["Last bill", fmtDate(selected.lastAt)],
-                    ["Buys every", avgGap > 0 ? `${avgGap} days on average` : "—"],
-                    [`Most bought (${pl})`, productRows[0] ? `${productRows[0].name} (${kgText(productRows[0].kg)})` : "—"],
-                    ["Open advances", String(openAdv.length)],
-                    ["Unpaid credit bills", String(dueBills.length)],
-                    ["Coupons used", coupons.length ? coupons.map((b) => b.coupon).join(", ") : "—"],
-                  ].map(([k, v]) => (
-                    <div key={k} className="flex justify-between gap-3 border-b border-black/5 pb-1.5">
-                      <dt className="font-semibold text-black/55">{k}</dt>
-                      <dd className="text-right font-bold text-black">{v}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            </div>
           </>
         )}
 
