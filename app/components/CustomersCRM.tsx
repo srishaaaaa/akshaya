@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   CalendarClock,
   Cake,
@@ -11,11 +12,12 @@ import {
   Eye,
   IndianRupee,
   MapPin,
+  MessageCircle,
   Package,
   Phone,
+  Plus,
   Receipt,
   Search,
-  Ticket,
   Users,
   Wallet,
   X,
@@ -794,25 +796,96 @@ export default function CustomersCRM({
       </label>
     );
 
-    const billTable = (bills: Bill[], empty: string) =>
-      bills.length === 0 ? (
-        <p className="px-5 py-8 text-center text-xs font-semibold text-black/50">{empty}</p>
-      ) : (
-        <div className="overflow-x-auto">
+    /** Every line, weight, rate and the money summary of one bill (opened from the list). */
+    const billDetail = (b: Bill) => (
+      <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
+        <div className="overflow-x-auto rounded-xl border border-black/10 bg-white">
           <table className="w-full text-xs">
             <thead>
-              <tr className="border-y border-black/10 bg-black/[0.02] text-left text-[10px] font-black uppercase tracking-wider text-black/60">
-                <th className="w-8 px-3 py-2" />
-                <th className="px-2 py-2">Bill No.</th>
-                <th className="px-3 py-2">Date</th>
-                <th className="px-3 py-2">Items</th>
-                <th className="px-3 py-2 text-right">Kg</th>
-                <th className="px-3 py-2 text-right">Total</th>
-                <th className="px-3 py-2 text-right">Paid</th>
-                <th className="px-3 py-2 text-right">Balance</th>
-                <th className="px-3 py-2">Payment</th>
-                <th className="px-3 py-2">Status</th>
-                <th className="px-4 py-2" />
+              <tr className="border-b border-black/10 bg-black/[0.02] text-left text-[10px] font-black uppercase tracking-wider text-black/50">
+                <th className="px-3 py-2">Item</th>
+                <th className="px-3 py-2 text-right">Weight (kg)</th>
+                <th className="px-3 py-2 text-right">Rate / kg</th>
+                <th className="px-3 py-2 text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-black/5">
+              {b.lines.map((l, i) => (
+                <tr key={i}>
+                  <td className="px-3 py-2">
+                    <span className="font-bold">{l.name}</span>
+                    {l.desc && <span className="text-black/50"> · {l.desc}</span>}
+                  </td>
+                  <td className="px-3 py-2 text-right tabular-nums">{r3(l.kg).toFixed(3)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{inr(l.rate)}</td>
+                  <td className="px-3 py-2 text-right font-bold tabular-nums">{inr(l.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <dl className="space-y-1.5 rounded-xl border border-black/10 bg-white p-3 text-xs">
+          {[
+            ["Date & time", fmtDateTime(b.date)],
+            ["Subtotal", inr(b.subtotal)],
+            ...(b.discount > 0 ? [["Discount", `− ${inr(b.discount)}`]] : []),
+            ...(b.coupon ? [["Coupon", `${b.coupon}${b.couponDiscount > 0 ? ` (− ${inr(b.couponDiscount)})` : ""}`]] : []),
+            ...(b.gst > 0 ? [[`GST ${b.gstRate}%`, inr(b.gst)]] : []),
+            ...(b.delivery > 0 ? [["Delivery", inr(b.delivery)]] : []),
+            ["Grand total", inr(b.total)],
+            [b.kind === "advance" ? "Advance paid" : "Paid", inr(b.paid)],
+            ...(b.balance > 0 ? [["Balance", inr(b.balance)]] : []),
+            ["Payment", b.mode || "—"],
+            ...(b.dueDate ? [[b.kind === "advance" ? "Due date" : "Credit due", fmtDate(b.dueDate)]] : []),
+            ...(b.settledAt ? [[b.status === "Cancelled" ? "Cancelled on" : b.kind === "advance" ? "Billed on" : "Settled on", fmtDate(b.settledAt)]] : []),
+            ...(b.fromAdvance ? [[b.kind === "advance" ? "Final bill" : "From advance", b.fromAdvance]] : []),
+            ...(b.notes ? [["Notes", b.notes]] : []),
+          ].map(([k, v]) => (
+            <div key={k} className={`flex justify-between gap-3 ${k === "Grand total" ? "border-t border-black/10 pt-1.5" : ""}`}>
+              <dt className="font-semibold text-black/55">{k}</dt>
+              <dd className={`text-right font-bold ${k === "Balance" ? "text-rose-700" : "text-black"}`}>{v}</dd>
+            </div>
+          ))}
+          {b.kind === "bill" && (
+            <button
+              type="button"
+              onClick={() => onViewInvoice(b.invoice || b.id)}
+              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#002A9A] px-3 py-2 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#001F73] cursor-pointer"
+            >
+              <Eye className="h-3.5 w-3.5" /> View / print bill
+            </button>
+          )}
+        </dl>
+      </div>
+    );
+
+    const billTags = (b: Bill) => (
+      <span className="flex flex-wrap gap-1">
+        <Flag cls={b.kind === "advance" ? "bg-amber-50 text-amber-800" : "bg-[#E6EEFD] text-[#1E3A8A]"}>{b.kind === "advance" ? "Advance" : "Sale"}</Flag>
+        <Flag cls={b.gstBill ? "bg-violet-50 text-violet-800" : "bg-black/[0.04] text-black/55"}>{b.gstBill ? "GST" : "Non-GST"}</Flag>
+      </span>
+    );
+    const timeOf = (iso: string) => (iso ? new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "");
+
+    const billTable = (bills: Bill[], empty: string) =>
+      bills.length === 0 ? (
+        <div className="px-5 py-10 text-center">
+          <Receipt className="mx-auto h-7 w-7 text-black/20" />
+          <p className="mt-2 text-xs font-bold text-black/55">{empty}</p>
+        </div>
+      ) : (
+        <>
+          {/* Laptop / tablet */}
+          <table className="hidden w-full text-xs md:table">
+            <thead>
+              <tr className="border-y border-black/10 bg-[#F7F9FE] text-left text-[10px] font-black uppercase tracking-wider text-black/55">
+                <th className="px-5 py-2.5">Bill</th>
+                <th className="px-3 py-2.5">Date</th>
+                <th className="px-3 py-2.5">Items</th>
+                <th className="px-3 py-2.5 text-right">Total</th>
+                <th className="px-3 py-2.5 text-right">Balance</th>
+                <th className="px-3 py-2.5">Status</th>
+                <th className="w-20 px-4 py-2.5" />
               </tr>
             </thead>
             <tbody className="divide-y divide-black/5">
@@ -821,99 +894,51 @@ export default function CustomersCRM({
                 const open = openBill === key;
                 return (
                   <React.Fragment key={key}>
-                    <tr className="cursor-pointer hover:bg-[#F7F9FE]" onClick={() => setOpenBill(open ? null : key)}>
-                      <td className="px-3 py-2 text-black/40">{open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}</td>
-                      <td className="px-2 py-2">
-                        <span className="block font-mono font-bold whitespace-nowrap">{b.invoice}</span>
-                        <span className="mt-0.5 flex flex-wrap gap-1">
-                          <Flag cls={b.kind === "advance" ? "bg-amber-50 text-amber-800" : "bg-[#E6EEFD] text-[#1E3A8A]"}>{b.kind === "advance" ? "Advance" : "Sale"}</Flag>
-                          <Flag cls={b.gstBill ? "bg-violet-50 text-violet-800" : "bg-black/[0.04] text-black/55"}>{b.gstBill ? "GST" : "Non-GST"}</Flag>
-                        </span>
+                    <tr className={`cursor-pointer ${open ? "bg-[#F7F9FE]" : "hover:bg-[#F7F9FE]"}`} onClick={() => setOpenBill(open ? null : key)}>
+                      <td className="px-5 py-3">
+                        <span className="block font-mono text-[13px] font-bold whitespace-nowrap">{b.invoice}</span>
+                        <span className="mt-1 block">{billTags(b)}</span>
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        {fmtDate(b.date)}
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <span className="font-bold">{fmtDate(b.date)}</span>
+                        <span className="block text-[10px] text-black/45">{timeOf(b.date)}</span>
+                      </td>
+                      <td className="max-w-[240px] px-3 py-3">
+                        <span className="block truncate font-semibold text-black/75">{b.lines.map((l) => l.name).join(", ") || "—"}</span>
                         <span className="block text-[10px] text-black/45">
-                          {b.date ? new Date(b.date).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : ""}
+                          {kgText(b.kg)} · {b.mode || "—"}
                         </span>
                       </td>
-                      <td className="px-3 py-2 max-w-[220px] truncate text-black/70">{b.lines.map((l) => l.name).join(", ") || "—"}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{r3(b.kg).toLocaleString("en-IN", { maximumFractionDigits: 3 })}</td>
-                      <td className="px-3 py-2 text-right font-bold tabular-nums">{inr(b.total)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{inr(b.paid)}</td>
-                      <td className={`px-3 py-2 text-right tabular-nums ${b.balance > 0 ? "font-bold text-rose-700" : "text-black/40"}`}>
+                      <td className="px-3 py-3 text-right text-sm font-black tabular-nums">{inr(b.total)}</td>
+                      <td className={`px-3 py-3 text-right tabular-nums ${b.balance > 0 ? "font-black text-rose-700" : "text-black/35"}`}>
                         {b.balance > 0 ? inr(b.balance) : "—"}
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap text-[10px] font-bold uppercase text-black/60">{b.mode || "—"}</td>
-                      <td className="px-3 py-2">
-                        <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${STATUS_STYLE[b.status]}`}>{b.status}</span>
+                      <td className="px-3 py-3">
+                        <span className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-black uppercase ${STATUS_STYLE[b.status]}`}>{b.status}</span>
                       </td>
-                      <td className="px-4 py-2 text-right">
-                        {b.kind === "bill" && (
-                          <button
-                            type="button"
-                            title="View / print bill"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onViewInvoice(b.invoice || b.id);
-                            }}
-                            className="rounded-md border border-black/10 p-1.5 hover:bg-black/5 cursor-pointer"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {b.kind === "bill" && (
+                            <button
+                              type="button"
+                              title="View / print bill"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onViewInvoice(b.invoice || b.id);
+                              }}
+                              className="rounded-lg border border-black/10 p-1.5 text-black/70 hover:bg-white hover:text-[#002A9A] cursor-pointer"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <span className="text-black/35">{open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}</span>
+                        </div>
                       </td>
                     </tr>
                     {open && (
                       <tr className="bg-[#F7F9FE]">
-                        <td colSpan={11} className="px-5 py-4">
-                          <div className="grid gap-4 lg:grid-cols-[1fr_260px]">
-                            <table className="w-full text-xs">
-                              <thead>
-                                <tr className="text-left text-[10px] font-black uppercase tracking-wider text-black/50">
-                                  <th className="py-1">Particulars</th>
-                                  <th className="py-1 text-right">Weight (Kg)</th>
-                                  <th className="py-1 text-right">Rate / Kg</th>
-                                  <th className="py-1 text-right">Amount</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-black/5">
-                                {b.lines.map((l, i) => (
-                                  <tr key={i}>
-                                    <td className="py-1.5">
-                                      <span className="font-bold">{l.name}</span>
-                                      {l.desc && <span className="text-black/50"> · {l.desc}</span>}
-                                    </td>
-                                    <td className="py-1.5 text-right tabular-nums">{r3(l.kg).toFixed(3)}</td>
-                                    <td className="py-1.5 text-right tabular-nums">{inr(l.rate)}</td>
-                                    <td className="py-1.5 text-right font-bold tabular-nums">{inr(l.amount)}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                            <dl className="space-y-1 rounded-xl border border-black/10 bg-white p-3 text-xs">
-                              {[
-                                ["Date & time", fmtDateTime(b.date)],
-                                ["Subtotal", inr(b.subtotal)],
-                                ...(b.discount > 0 ? [["Discount", `− ${inr(b.discount)}`]] : []),
-                                ...(b.coupon ? [["Coupon", `${b.coupon}${b.couponDiscount > 0 ? ` (− ${inr(b.couponDiscount)})` : ""}`]] : []),
-                                ...(b.gst > 0 ? [[`GST ${b.gstRate}%`, inr(b.gst)]] : []),
-                                ...(b.delivery > 0 ? [["Delivery", inr(b.delivery)]] : []),
-                                ["Grand total", inr(b.total)],
-                                [b.kind === "advance" ? "Advance paid" : "Paid", inr(b.paid)],
-                                ...(b.balance > 0 ? [["Balance", inr(b.balance)]] : []),
-                                ["Payment", b.mode || "—"],
-                                ...(b.dueDate ? [[b.kind === "advance" ? "Due date" : "Credit due", fmtDate(b.dueDate)]] : []),
-                                ...(b.settledAt ? [[b.status === "Cancelled" ? "Cancelled on" : b.kind === "advance" ? "Billed on" : "Settled on", fmtDate(b.settledAt)]] : []),
-                                ...(b.fromAdvance ? [[b.kind === "advance" ? "Final bill" : "From advance", b.fromAdvance]] : []),
-                                ...(b.notes ? [["Notes", b.notes]] : []),
-                              ].map(([k, v]) => (
-                                <div key={k} className="flex justify-between gap-3">
-                                  <dt className="font-semibold text-black/55">{k}</dt>
-                                  <dd className="text-right font-bold text-black">{v}</dd>
-                                </div>
-                              ))}
-                            </dl>
-                          </div>
+                        <td colSpan={7} className="px-5 pb-5 pt-1">
+                          {billDetail(b)}
                         </td>
                       </tr>
                     )}
@@ -922,110 +947,203 @@ export default function CustomersCRM({
               })}
             </tbody>
           </table>
-        </div>
+
+          {/* Phone */}
+          <ul className="divide-y divide-black/5 border-t border-black/10 md:hidden">
+            {bills.map((b) => {
+              const key = `${b.kind}-${b.id}`;
+              const open = openBill === key;
+              return (
+                <li key={key} className={open ? "bg-[#F7F9FE]" : ""}>
+                  <button type="button" onClick={() => setOpenBill(open ? null : key)} className="w-full space-y-2 px-4 py-3.5 text-left cursor-pointer">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="block font-mono text-[13px] font-bold">{b.invoice}</span>
+                        <span className="text-[10px] font-semibold text-black/45">
+                          {fmtDate(b.date)} · {timeOf(b.date)}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="block text-sm font-black tabular-nums">{inr(b.total)}</span>
+                        {b.balance > 0 && <span className="text-[10px] font-black text-rose-700">{inr(b.balance)} due</span>}
+                      </div>
+                    </div>
+                    <p className="truncate text-[11px] font-semibold text-black/60">
+                      {b.lines.map((l) => l.name).join(", ") || "—"} · {kgText(b.kg)}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {billTags(b)}
+                      <span className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase ${STATUS_STYLE[b.status]}`}>{b.status}</span>
+                    </div>
+                  </button>
+                  {open && <div className="px-4 pb-4">{billDetail(b)}</div>}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       );
 
     const tabs: [Tab, string, number | null][] = [
       ["dashboard", "Dashboard & bills", periodBills.length],
-      ["products", "Products bought", productRows.length],
+      ["products", "Items bought", productRows.length],
       ["advances", "Advances", pAdvances.length],
       ["credit", "Credit & payments", pCredits.length],
       ["rates", "Special rates", myRates.length],
     ];
+    const dueBills = selected.bills.filter((b) => b.status === "Credit due");
+    const openAdv = selected.bills.filter((b) => b.kind === "advance" && isOpenAdvance(b));
+    const actionBtn = "flex h-10 items-center justify-center gap-1.5 rounded-xl border border-black/10 bg-white px-3.5 text-[11px] font-black uppercase tracking-wider text-black hover:bg-black/5 cursor-pointer";
+    const ini = (selected.name || "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("") || "#";
 
     return (
       <div className="space-y-5">
         <button
           type="button"
           onClick={() => setSelectedPhone(null)}
-          className="flex items-center gap-1.5 text-xs font-bold text-shop hover:underline cursor-pointer"
+          className="flex items-center gap-1.5 rounded-lg px-1 text-xs font-black uppercase tracking-wider text-[#002A9A] hover:underline cursor-pointer"
         >
           <ArrowLeft className="h-4 w-4" /> All customers
         </button>
 
-        {/* Profile */}
-        <div className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-xl font-black text-black truncate">{selected.name || "Unnamed customer"}</h3>
-              <TierBadge tier={tier} />
-              {selected.outstanding > 0 && <Flag cls="bg-rose-50 text-rose-700">Credit due {inr(selected.outstanding)}</Flag>}
-              {openAdvances(selected) > 0 && <Flag cls="bg-amber-50 text-amber-800">{openAdvances(selected)} open advance</Flag>}
-              {myRates.length > 0 && <Flag cls="bg-sky-50 text-sky-800">{myRates.length} special rate{myRates.length === 1 ? "" : "s"}</Flag>}
-              {selected.partyGst && <Flag cls="bg-violet-50 text-violet-800">GST no.</Flag>}
+        {/* Header */}
+        <div className="rounded-2xl border border-black/10 bg-white shadow-sm">
+          <div className="flex flex-col gap-4 p-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 items-center gap-4">
+              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[#002A9A] text-lg font-black text-white">{ini}</span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="truncate text-xl font-black text-black">{selected.name || "Unnamed customer"}</h3>
+                  <TierBadge tier={tier} />
+                  {myRates.length > 0 && <Flag cls="bg-sky-50 text-sky-800">{myRates.length} special rate{myRates.length === 1 ? "" : "s"}</Flag>}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-black/60">
+                  <span className="flex items-center gap-1">
+                    <Phone className="h-3.5 w-3.5" /> +91 {selected.phone}
+                  </span>
+                  {selected.address && (
+                    <span className="flex items-center gap-1">
+                      <MapPin className="h-3.5 w-3.5" /> {selected.address}
+                    </span>
+                  )}
+                  {selected.partyGst && <span>GST {selected.partyGst}</span>}
+                </div>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-black/60">
-              <span className="flex items-center gap-1">
-                <Phone className="h-3.5 w-3.5" /> +91 {selected.phone}
-              </span>
-              {selected.partyGst && <span>Party GST No.: {selected.partyGst}</span>}
-              {selected.firstAt && <span>Customer since {fmtDate(selected.firstAt)}</span>}
-              {selected.lastAt && <span>Last bill {fmtDate(selected.lastAt)}{sinceLast > 0 ? ` (${sinceLast} days ago)` : " (today)"}</span>}
-              <span>All time: {saleCount(selected)} bills · {inr(selected.billed)} · {kgText(selected.kg)}</span>
-            </div>
-            {selected.address && (
-              <p className="flex items-start gap-1 text-xs text-black/60">
-                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {selected.address}
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-              <Cake className="h-3.5 w-3.5 text-shop" />
-              <span className="font-semibold text-black/60">Anniversary</span>
-              <input
-                type="date"
-                value={birthdayDraft}
-                onChange={(e) => {
-                  setBirthdayDraft(e.target.value);
-                  setBirthdayMsg("");
-                }}
-                className="rounded-lg border border-black/10 px-2 py-1 text-xs font-semibold outline-none focus:border-[#2F6FED]"
-              />
-              {birthdayDraft && birthdayDraft !== birthday && (
-                <button type="button" onClick={saveBirthday} className="rounded-lg bg-[#1D4ED8] px-2.5 py-1 text-[10px] font-black uppercase text-white cursor-pointer">
-                  Save
-                </button>
-              )}
-              {birthdayMsg && <span className="text-[11px] font-semibold text-black/50">{birthdayMsg}</span>}
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+              <a href={`tel:+91${selected.phone}`} className={actionBtn}>
+                <Phone className="h-3.5 w-3.5" /> Call
+              </a>
+              <a href={`https://wa.me/91${selected.phone}`} target="_blank" rel="noreferrer" className={`${actionBtn} text-emerald-700`}>
+                <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+              </a>
+              <button type="button" onClick={exportStatement} title="Excel statement of the bills shown (period and filters)" className={actionBtn}>
+                <Download className="h-3.5 w-3.5" /> Statement
+              </button>
+              <button
+                type="button"
+                onClick={() => onNewBill({ name: selected.name, phone: selected.phone, address: selected.address, partyGst: selected.partyGst })}
+                className="flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#002A9A] px-4 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#001F73] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" /> New bill
+              </button>
             </div>
           </div>
-          <div className="flex flex-wrap gap-2 shrink-0">
-            <a
-              href={`tel:+91${selected.phone}`}
-              className="rounded-lg border border-black/10 px-3 py-2 text-[11px] font-black uppercase tracking-wider text-black hover:bg-black/5"
-            >
-              Call
-            </a>
-            <a
-              href={`https://wa.me/91${selected.phone}`}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-lg border border-black/10 px-3 py-2 text-[11px] font-black uppercase tracking-wider text-black hover:bg-black/5"
-            >
-              WhatsApp
-            </a>
-            <button
-              type="button"
-              onClick={exportStatement}
-              title="Excel statement of the bills shown (period and filters)"
-              className="flex items-center gap-1.5 rounded-lg border border-black/10 px-3 py-2 text-[11px] font-black uppercase tracking-wider text-black hover:bg-black/5 cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" /> Statement
-            </button>
-            <button
-              type="button"
-              onClick={() => onNewBill({ name: selected.name, phone: selected.phone, address: selected.address, partyGst: selected.partyGst })}
-              className="rounded-lg bg-[#1D4ED8] px-3 py-2 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#1E3A8A] cursor-pointer"
-            >
-              New bill
-            </button>
+          {/* Details strip */}
+          <div className="grid grid-cols-2 gap-px overflow-hidden rounded-b-2xl border-t border-black/10 bg-black/10 sm:grid-cols-4">
+            {[
+              ["Customer since", fmtDate(selected.firstAt)],
+              ["Last bill", selected.lastAt ? `${fmtDate(selected.lastAt)} · ${sinceLast > 0 ? `${sinceLast}d ago` : "today"}` : "—"],
+              ["All time", `${saleCount(selected)} bills · ${inr(selected.billed)}`],
+            ].map(([k, v]) => (
+              <div key={k} className="bg-white px-5 py-3">
+                <div className="text-[9px] font-black uppercase tracking-wider text-black/45">{k}</div>
+                <div className="mt-0.5 text-xs font-bold text-black">{v}</div>
+              </div>
+            ))}
+            <div className="bg-white px-5 py-3">
+              <div className="flex items-center gap-1 text-[9px] font-black uppercase tracking-wider text-black/45">
+                <Cake className="h-3 w-3" /> Anniversary
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={birthdayDraft}
+                  onChange={(e) => {
+                    setBirthdayDraft(e.target.value);
+                    setBirthdayMsg("");
+                  }}
+                  className="min-w-0 flex-1 rounded-md border border-black/10 px-1.5 py-0.5 text-xs font-bold outline-none focus:border-[#2F6FED]"
+                />
+                {birthdayDraft && birthdayDraft !== birthday && (
+                  <button type="button" onClick={saveBirthday} className="rounded-md bg-[#002A9A] px-2 py-0.5 text-[10px] font-black uppercase text-white cursor-pointer">
+                    Save
+                  </button>
+                )}
+                {birthdayMsg && <span className="text-[10px] font-semibold text-black/50">{birthdayMsg}</span>}
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Period: today / this week / this month / this year / dates */}
-        <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
-          <p className="text-xs font-bold text-black/60">
-            Showing <span className="text-[#002A9A]">{pl}</span> · tap a figure to see those bills
-          </p>
+        {/* Attention */}
+        {(dueBills.length > 0 || openAdv.length > 0) && (
+          <div className="grid gap-2 md:grid-cols-2">
+            {dueBills.length > 0 && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3">
+                <div className="flex items-center gap-2.5 text-xs font-bold text-rose-800">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    {inr(selected.outstanding)} due on {dueBills.length} credit bill{dueBills.length === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCPeriod("all");
+                    setCFrom("");
+                    setCTo("");
+                    showBills("due");
+                  }}
+                  className="shrink-0 rounded-lg bg-rose-700 px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-white hover:bg-rose-800 cursor-pointer"
+                >
+                  View
+                </button>
+              </div>
+            )}
+            {openAdv.length > 0 && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+                <div className="flex items-center gap-2.5 text-xs font-bold text-amber-900">
+                  <CalendarClock className="h-4 w-4 shrink-0" />
+                  <span>
+                    {openAdv.length} open advance{openAdv.length === 1 ? "" : "s"} · {inr(selected.advanceHeld)} paid in advance
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCPeriod("all");
+                    setCFrom("");
+                    setCTo("");
+                    showBills("openadvance");
+                  }}
+                  className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-white hover:bg-amber-700 cursor-pointer"
+                >
+                  View
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Period */}
+        <div className="flex flex-col gap-3 rounded-2xl border border-black/10 bg-white p-4 shadow-sm xl:flex-row xl:items-center xl:justify-between">
+          <div>
+            <p className="text-sm font-black text-black">Dashboard</p>
+            <p className="text-[11px] font-semibold text-black/55">
+              Figures for <span className="font-black text-[#002A9A]">{pl}</span> · press a figure to see those bills
+            </p>
+          </div>
           <PeriodFilterBar
             period={cPeriod}
             from={cFrom}
@@ -1038,68 +1156,121 @@ export default function CustomersCRM({
           />
         </div>
 
-        {/* Key figures (press one to see its bills) */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {tile(Receipt, "Bills", String(p.bills), "", () => showBills("sale"), billType === "sale", p.gstBills ? `${p.gstBills} GST · ${p.bills - p.gstBills} non-GST` : undefined)}
-          {tile(IndianRupee, "Total billed", inr(p.billed), "", () => showBills("all"), billType === "all")}
-          {tile(Wallet, "Paid", inr(p.paid), "text-emerald-700", () => showBills("paid"), billType === "paid")}
-          {tile(Wallet, "Outstanding", inr(p.outstanding), p.outstanding > 0 ? "text-rose-700" : "", () => showBills("due"), billType === "due", p.creditDue ? `${p.creditDue} unpaid credit bill${p.creditDue === 1 ? "" : "s"}` : undefined)}
-          {tile(CalendarClock, "Advance held", inr(p.advanceHeld), p.advanceHeld > 0 ? "text-amber-700" : "", () => showBills("openadvance"), billType === "openadvance", p.openAdvances ? `${p.openAdvances} open` : undefined)}
-          {tile(Package, "Kg bought", kgText(p.kg), "", () => showBills("sale"))}
-          {tile(IndianRupee, "Average bill", inr(avgBill))}
-          {tile(Ticket, "Discounts given", inr(p.saved), "", () => showBills("discount"), billType === "discount")}
+        {/* Main figures */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {tile(IndianRupee, "Total billed", inr(p.billed), "", () => showBills("sale"), billType === "sale", `${p.bills} bill${p.bills === 1 ? "" : "s"} · ${kgText(p.kg)}`)}
+          {tile(Wallet, "Paid", inr(p.paid), "text-emerald-700", () => showBills("paid"), billType === "paid", "Received on these bills")}
+          {tile(Wallet, "Outstanding", inr(p.outstanding), p.outstanding > 0 ? "text-rose-700" : "text-emerald-700", () => showBills("due"), billType === "due", p.creditDue ? `${p.creditDue} unpaid credit bill${p.creditDue === 1 ? "" : "s"}` : "Nothing due")}
+          {tile(CalendarClock, "Advance held", inr(p.advanceHeld), p.advanceHeld > 0 ? "text-amber-700" : "", () => showBills("openadvance"), billType === "openadvance", p.openAdvances ? `${p.openAdvances} open advance${p.openAdvances === 1 ? "" : "s"}` : "No open advances")}
+        </div>
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-black/10 bg-black/10 shadow-sm md:grid-cols-5">
+          {[
+            ["Average bill", inr(avgBill)],
+            ["Average kg / bill", p.bills ? kgText(p.kg / p.bills) : "—"],
+            ["Buys every", avgGap > 0 ? `${avgGap} days` : "—"],
+            ["GST / non-GST", `${p.gstBills} / ${p.bills - p.gstBills}`],
+            ["Discounts given", inr(p.saved)],
+          ].map(([k, v]) => (
+            <div key={k} className="bg-white px-4 py-3">
+              <div className="text-[9px] font-black uppercase tracking-wider text-black/45">{k}</div>
+              <div className="mt-0.5 text-sm font-black tabular-nums text-black">{v}</div>
+            </div>
+          ))}
         </div>
 
         {/* Tabs */}
-        <div className="flex flex-wrap gap-1.5 rounded-2xl border border-black/10 bg-white p-1.5 shadow-sm">
+        <div className="flex gap-1 overflow-x-auto rounded-xl border border-black/10 bg-white p-1 shadow-sm">
           {tabs.map(([key, text, count]) => (
             <button
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`rounded-xl px-3.5 py-2 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer ${
                 tab === key ? "bg-[#002A9A] text-white" : "text-black/60 hover:bg-black/5"
               }`}
             >
               {text}
-              {count !== null && <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] ${tab === key ? "bg-white/20" : "bg-black/5"}`}>{count}</span>}
+              {count !== null && <span className={`rounded-full px-1.5 py-0.5 text-[9px] ${tab === key ? "bg-white/20" : "bg-black/5"}`}>{count}</span>}
             </button>
           ))}
         </div>
 
         {tab === "dashboard" && (
           <>
+            {/* Bills */}
+            <section id="crm-bills" className="scroll-mt-4 overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-5">
+                <div>
+                  <h4 className="text-sm font-black text-black">Bills</h4>
+                  <p className="text-[11px] text-black/50">Press a bill to see its items, weights, rates and payment.</p>
+                </div>
+                {(billType !== "all" || billGst !== "ALL" || billQuery || cPeriod !== "all" || billLimit !== 15) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillType("all");
+                      setBillGst("ALL");
+                      setBillQuery("");
+                      setBillLimit(15);
+                      setCPeriod("all");
+                      setCFrom("");
+                      setCTo("");
+                    }}
+                    className="flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-black uppercase tracking-wider text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" /> Reset filters
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-3 px-5 py-4 lg:grid-cols-4">
+                <label className="block">
+                  <span className={fieldLabel}>Show</span>
+                  <select className={`${control} h-10 w-full cursor-pointer`} value={billLimit} onChange={(e) => setBillLimit(Number(e.target.value))}>
+                    {LIMITS.map(([n, text]) => (
+                      <option key={n} value={n}>{text}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className={fieldLabel}>Bill type</span>
+                  <select className={`${control} h-10 w-full cursor-pointer`} value={billType} onChange={(e) => setBillType(e.target.value as BillType)}>
+                    {BILL_TYPES.map(([key, text]) => (
+                      <option key={key} value={key}>
+                        {text} ({periodBills.filter((b) => matchType(b, key)).length})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <GstFilter value={billGst} onChange={setBillGst} />
+                <div className="max-lg:col-span-2">{searchBox}</div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/5 bg-[#F7F9FE] px-5 py-2.5 text-[11px] font-bold text-black/60">
+                <span>
+                  Showing <span className="text-black">{shownBills.length}</span> of {filteredBills.length} bill{filteredBills.length === 1 ? "" : "s"} · {pl}
+                </span>
+                <span className="flex items-center gap-3">
+                  <span>
+                    Total <span className="font-black text-black">{inr(shownTotal)}</span> · {kgText(shownKg)}
+                  </span>
+                  {billLimit > 0 && filteredBills.length > billLimit && (
+                    <button type="button" onClick={() => setBillLimit(0)} className="font-black text-[#1D4ED8] hover:underline cursor-pointer">
+                      Show all {filteredBills.length}
+                    </button>
+                  )}
+                </span>
+              </div>
+              {billTable(shownBills, periodBills.length ? "No bills match these filters." : `No bills in ${pl.toLowerCase()}.`)}
+            </section>
+
+            {/* Insights */}
             <div className="grid gap-4 lg:grid-cols-2">
               <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-                <h4 className="mb-3 text-sm font-black text-black">Buying pattern</h4>
-                <dl className="space-y-2 text-xs">
-                  {[
-                    ["Customer type", TIER_META[tier].label],
-                    ["First bill", fmtDate(selected.firstAt)],
-                    ["Last bill", fmtDate(selected.lastAt)],
-                    ["Buys every", avgGap > 0 ? `${avgGap} days on average` : "—"],
-                    [`Average bill (${pl})`, inr(avgBill)],
-                    [`Average kg per bill (${pl})`, p.bills ? kgText(p.kg / p.bills) : "—"],
-                    [`Most bought (${pl})`, productRows[0] ? `${productRows[0].name} (${kgText(productRows[0].kg)})` : "—"],
-                    ["GST / non-GST bills", `${p.gstBills} / ${p.bills - p.gstBills}`],
-                    ["Open advances", String(openAdvances(selected))],
-                    ["Unpaid credit bills", String(selected.bills.filter((b) => b.status === "Credit due").length)],
-                    ["Coupons used", coupons.length ? coupons.map((b) => b.coupon).join(", ") : "—"],
-                  ].map(([k, v]) => (
-                    <div key={k} className="flex justify-between gap-3 border-b border-black/5 pb-1.5">
-                      <dt className="font-semibold text-black/55">{k}</dt>
-                      <dd className="text-right font-bold text-black">{v}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-                <h4 className="mb-1 text-sm font-black text-black">Month by month</h4>
+                <h4 className="text-sm font-black text-black">Month by month</h4>
                 <p className="mb-3 text-[11px] text-black/50">Press a month to see its bills.</p>
                 {monthRows.length === 0 ? (
                   <p className="text-xs font-semibold text-black/50">No bills yet.</p>
                 ) : (
-                  <ul className="space-y-1.5">
+                  <ul className="space-y-1">
                     {monthRows.map(([key, m]) => (
                       <li key={key}>
                         <button
@@ -1108,7 +1279,7 @@ export default function CustomersCRM({
                             showMonth(key);
                             scrollToBills();
                           }}
-                          className={`group w-full rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${monthActive(key) ? "bg-[#E6EEFD]" : "hover:bg-black/[0.03]"}`}
+                          className={`w-full rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${monthActive(key) ? "bg-[#E6EEFD]" : "hover:bg-black/[0.03]"}`}
                         >
                           <div className="flex items-center justify-between gap-3">
                             <span className="w-20 shrink-0 font-bold">{monthLabel(key)}</span>
@@ -1126,98 +1297,65 @@ export default function CustomersCRM({
                   </ul>
                 )}
               </section>
+              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
+                <h4 className="mb-3 text-sm font-black text-black">Buying pattern</h4>
+                <dl className="space-y-2 text-xs">
+                  {[
+                    ["Customer type", TIER_META[tier].label],
+                    ["First bill", fmtDate(selected.firstAt)],
+                    ["Last bill", fmtDate(selected.lastAt)],
+                    ["Buys every", avgGap > 0 ? `${avgGap} days on average` : "—"],
+                    [`Most bought (${pl})`, productRows[0] ? `${productRows[0].name} (${kgText(productRows[0].kg)})` : "—"],
+                    ["Open advances", String(openAdv.length)],
+                    ["Unpaid credit bills", String(dueBills.length)],
+                    ["Coupons used", coupons.length ? coupons.map((b) => b.coupon).join(", ") : "—"],
+                  ].map(([k, v]) => (
+                    <div key={k} className="flex justify-between gap-3 border-b border-black/5 pb-1.5">
+                      <dt className="font-semibold text-black/55">{k}</dt>
+                      <dd className="text-right font-bold text-black">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
             </div>
-
-            {/* Bills */}
-            <section id="crm-bills" className="scroll-mt-4 rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
-              <div className="flex flex-wrap items-end justify-between gap-2 px-5 pt-5">
-                <div>
-                  <h4 className="text-sm font-black text-black">Bills</h4>
-                  <p className="text-[11px] text-black/50">Tap a bill to see every item, weight, rate, discount, GST and payment. The eye opens the printable bill.</p>
-                </div>
-                {(billType !== "all" || billGst !== "ALL" || billQuery || cPeriod !== "all" || billLimit !== 15) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBillType("all");
-                      setBillGst("ALL");
-                      setBillQuery("");
-                      setBillLimit(15);
-                      setCPeriod("all");
-                      setCFrom("");
-                      setCTo("");
-                    }}
-                    className="flex items-center gap-1 rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-wider text-rose-700 hover:bg-rose-50 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" /> Reset
-                  </button>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-3 px-5 py-4 lg:grid-cols-4">
-                <label className="block">
-                  <span className={fieldLabel}>Show</span>
-                  <select className={`${control} w-full cursor-pointer`} value={billLimit} onChange={(e) => setBillLimit(Number(e.target.value))}>
-                    {LIMITS.map(([n, text]) => (
-                      <option key={n} value={n}>{text}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className={fieldLabel}>Bill type</span>
-                  <select className={`${control} w-full cursor-pointer`} value={billType} onChange={(e) => setBillType(e.target.value as BillType)}>
-                    {BILL_TYPES.map(([key, text]) => (
-                      <option key={key} value={key}>
-                        {text} ({periodBills.filter((b) => matchType(b, key)).length})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <GstFilter value={billGst} onChange={setBillGst} />
-                <div className="max-lg:col-span-2">{searchBox}</div>
-              </div>
-              <p className="border-t border-black/5 bg-[#F7F9FE] px-5 py-2 text-[11px] font-bold text-black/60">
-                Showing {shownBills.length} of {filteredBills.length} bill{filteredBills.length === 1 ? "" : "s"} · {pl} · {inr(shownTotal)} · {kgText(shownKg)}
-                {billLimit > 0 && filteredBills.length > billLimit && (
-                  <button type="button" onClick={() => setBillLimit(0)} className="ml-2 font-black text-[#1D4ED8] hover:underline cursor-pointer">
-                    Show all {filteredBills.length}
-                  </button>
-                )}
-              </p>
-              {billTable(shownBills, periodBills.length ? "No bills match these filters." : `No bills in ${pl.toLowerCase()}.`)}
-            </section>
           </>
         )}
 
         {tab === "products" && (
-          <section className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
-            <h4 className="px-5 pt-5 pb-1 text-sm font-black text-black">Products bought</h4>
-            <p className="px-5 pb-3 text-[11px] text-black/50">{pl}</p>
+          <section className="overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
+            <div className="px-5 pb-3 pt-5">
+              <h4 className="text-sm font-black text-black">Items bought</h4>
+              <p className="text-[11px] text-black/50">{pl}</p>
+            </div>
             {productRows.length === 0 ? (
-              <p className="px-5 pb-5 text-xs font-semibold text-black/50">Nothing bought in this period.</p>
+              <div className="px-5 py-10 text-center">
+                <Package className="mx-auto h-7 w-7 text-black/20" />
+                <p className="mt-2 text-xs font-bold text-black/55">Nothing bought in this period.</p>
+              </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="border-y border-black/10 bg-black/[0.02] text-left text-[10px] font-black uppercase tracking-wider text-black/60">
-                      <th className="px-5 py-2">Product</th>
-                      <th className="px-3 py-2 text-right">Kg bought</th>
-                      <th className="px-3 py-2 text-right">Amount</th>
-                      <th className="px-3 py-2 text-right">Avg rate / kg</th>
-                      <th className="px-3 py-2 text-right">Last rate / kg</th>
-                      <th className="px-3 py-2 text-right">Times bought</th>
-                      <th className="px-5 py-2">Last bought</th>
+                    <tr className="border-y border-black/10 bg-[#F7F9FE] text-left text-[10px] font-black uppercase tracking-wider text-black/55">
+                      <th className="px-5 py-2.5">Item</th>
+                      <th className="px-3 py-2.5 text-right">Kg bought</th>
+                      <th className="px-3 py-2.5 text-right">Amount</th>
+                      <th className="px-3 py-2.5 text-right">Avg rate / kg</th>
+                      <th className="px-3 py-2.5 text-right">Last rate / kg</th>
+                      <th className="px-3 py-2.5 text-right">Times bought</th>
+                      <th className="px-5 py-2.5">Last bought</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/5">
                     {productRows.map((x) => (
-                      <tr key={x.name}>
-                        <td className="px-5 py-2 font-bold">{x.name}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{kgText(x.kg)}</td>
-                        <td className="px-3 py-2 text-right font-bold tabular-nums">{inr(x.amount)}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{x.kg ? inr(x.amount / x.kg) : "—"}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{inr(x.lastRate)}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{x.bills}</td>
-                        <td className="px-5 py-2">{fmtDate(x.last)}</td>
+                      <tr key={x.name} className="hover:bg-[#F7F9FE]">
+                        <td className="px-5 py-3 font-bold">{x.name}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">{kgText(x.kg)}</td>
+                        <td className="px-3 py-3 text-right font-black tabular-nums">{inr(x.amount)}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">{x.kg ? inr(x.amount / x.kg) : "—"}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">{inr(x.lastRate)}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">{x.bills}</td>
+                        <td className="px-5 py-3 whitespace-nowrap">{fmtDate(x.last)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1228,24 +1366,30 @@ export default function CustomersCRM({
         )}
 
         {tab === "advances" && (
-          <section className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
-            <h4 className="px-5 pt-5 pb-1 text-sm font-black text-black">Advance orders</h4>
-            <p className="px-5 pb-3 text-[11px] text-black/50">
-              {pl} · advance paid, due date, balance to collect and the final bill each advance became.
-            </p>
-            <div className="max-w-sm px-5 pb-3">{searchBox}</div>
+          <section className="overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
+            <div className="flex flex-wrap items-end justify-between gap-3 px-5 pb-4 pt-5">
+              <div>
+                <h4 className="text-sm font-black text-black">Advance orders</h4>
+                <p className="text-[11px] text-black/50">{pl} · advance paid, due date, balance and the final bill each became.</p>
+              </div>
+              <div className="w-full sm:w-72">{searchBox}</div>
+            </div>
             {billTable(pAdvances.filter(matchSearch), "No advance orders in this period.")}
           </section>
         )}
 
         {tab === "credit" && (
           <div className="space-y-4">
-            <section className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
-              <h4 className="px-5 pt-5 pb-1 text-sm font-black text-black">Credit bills</h4>
-              <p className="px-5 pb-3 text-[11px] text-black/50">
-                {pl} · outstanding now: <strong className={selected.outstanding > 0 ? "text-rose-700" : ""}>{inr(selected.outstanding)}</strong>
-              </p>
-              <div className="max-w-sm px-5 pb-3">{searchBox}</div>
+            <section className="overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
+              <div className="flex flex-wrap items-end justify-between gap-3 px-5 pb-4 pt-5">
+                <div>
+                  <h4 className="text-sm font-black text-black">Credit bills</h4>
+                  <p className="text-[11px] text-black/50">
+                    {pl} · outstanding now: <strong className={selected.outstanding > 0 ? "text-rose-700" : "text-emerald-700"}>{inr(selected.outstanding)}</strong>
+                  </p>
+                </div>
+                <div className="w-full sm:w-72">{searchBox}</div>
+              </div>
               {billTable(pCredits.filter(matchSearch), "No credit bills in this period.")}
             </section>
             <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
@@ -1253,7 +1397,7 @@ export default function CustomersCRM({
               {modeMap.size === 0 ? (
                 <p className="text-xs font-semibold text-black/50">No payments in this period.</p>
               ) : (
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                   {[...modeMap.entries()].map(([mode, e]) => (
                     <div key={mode} className="rounded-xl border border-black/10 bg-[#F7F9FE] p-3">
                       <div className="text-[10px] font-black uppercase tracking-wider text-black/55">{mode}</div>
@@ -1269,10 +1413,8 @@ export default function CustomersCRM({
 
         {tab === "rates" && (
           <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-            <h4 className="mb-1 text-sm font-black text-black">Customer-wise rates</h4>
-            <p className="mb-3 text-xs text-black/55">
-              These special rates replace the list rate whenever you bill this customer.
-            </p>
+            <h4 className="text-sm font-black text-black">Special rates</h4>
+            <p className="mb-4 text-[11px] text-black/50">These rates replace the list rate whenever you bill this customer.</p>
             <CustomerRatesEditor
               channel={channel}
               products={products}
