@@ -26,6 +26,7 @@ Invoices follow the Akshaya Products bill book: GSTIN, M/s., Party GST No., and 
    2. `supabase_migrations/2026-12-29_customer_rates.sql` (customer-wise rates and anniversary date)
    3. `supabase_akshaya_catalogue.sql` (garlic & onion price list)
    4. `supabase_migrations/2026-12-29_random_invoice_numbers.sql` (INV-2026-XXXXX / QT-2026-XXXXX numbering)
+   5. `supabase_migrations/2026-12-30_loose_variants.sql` (several named loose variants per product, e.g. Big / Medium / Small)
 4. `npm run dev`
 
 Theme: blue and white. Shop details are editable in Store Settings.

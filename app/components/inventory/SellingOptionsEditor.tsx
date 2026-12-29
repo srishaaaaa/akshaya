@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { L } from "@/app/components/i18n/LangToggle";
 import type { UiLang } from "@/lib/i18n";
 import { flushSync } from "react-dom";
-import { Plus, Trash2, Info, ChevronDown, CornerDownLeft, Copy } from "lucide-react";
+import { Plus, Trash2, Info, ChevronDown, CornerDownLeft } from "lucide-react";
 import { GST_PRESETS, fmtRate, parseGstRate, type TaxMode } from "@/lib/gst";
 import type { ProductVariant, StockItemInput } from "@/lib/types";
 import { uploadsInFlight } from "@/lib/productImages";
@@ -39,7 +39,12 @@ const pfHint = "text-[9px] text-black/65 font-semibold mt-1";
 export type SellMode = "NONE" | "LOOSE" | "PACKAGED" | "BOTH";
 
 export type LooseDraft = {
+  key: string;
   id?: string;
+  /** Variant name ("Big", "Ooty"). Needed when the product has more than one loose variant. */
+  label: string;
+  /** This variant's own photo (Storage link). */
+  imageUrl: string | null;
   unit: Unit;
   opening: string;
   cost: string;
@@ -79,7 +84,8 @@ export type PackDraft = {
  * savedRate: a rate saved earlier that is not in the list (e.g. 2.5), kept so editing never loses it.
  */
 export type GstDraft = { choice: string; savedRate: string; mode: TaxMode };
-export type OptionsDraft = { mode: SellMode; loose: LooseDraft; packs: PackDraft[]; gst: GstDraft };
+/** loose: the first loose variant; extraLoose: more loose variants of the same product (each with its own name, price and stock). */
+export type OptionsDraft = { mode: SellMode; loose: LooseDraft; extraLoose: LooseDraft[]; packs: PackDraft[]; gst: GstDraft };
 
 export const emptyGstDraft = (rate: number | null = null, mode: TaxMode = "inclusive"): GstDraft => {
   if (rate === null || rate === undefined || !Number.isFinite(Number(rate))) return { choice: "", savedRate: "", mode };
@@ -98,8 +104,11 @@ export function draftGst(g: GstDraft): { rate: number | null; mode: TaxMode; err
 
 export const newKey = () => `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-export const emptyLoose = (): LooseDraft => ({
-  unit: "kg",
+export const emptyLoose = (unit: Unit = "kg"): LooseDraft => ({
+  key: newKey(),
+  label: "",
+  imageUrl: null,
+  unit,
   opening: "",
   cost: "",
   price: "",
@@ -128,6 +137,7 @@ export const emptyPack = (): PackDraft => ({
 export const emptyOptionsDraft = (gst?: { rate: number | null; mode: TaxMode }): OptionsDraft => ({
   mode: "NONE",
   loose: emptyLoose(),
+  extraLoose: [],
   packs: [emptyPack()],
   gst: emptyGstDraft(gst?.rate ?? null, gst?.mode ?? "inclusive"),
 });
@@ -143,7 +153,7 @@ const tierRows = (tiers: { qtyBase: number; price: number; imageUrl?: string | n
 
 /** Anything typed for loose stock / for the packs that switching to the other type would throw away. */
 const looseTyped = (l: LooseDraft) =>
-  Boolean(l.id || l.opening.trim() || l.cost.trim() || l.price.trim() || l.alert.trim() || l.wholesalePrice.trim()) ||
+  Boolean(l.id || l.label.trim() || l.imageUrl || l.opening.trim() || l.cost.trim() || l.price.trim() || l.alert.trim() || l.wholesalePrice.trim()) ||
   [...l.priceRows, ...l.wholesaleRows].some((r) => r.qty.trim() || r.price.trim() || r.imageUrl);
 const packsTyped = (packs: PackDraft[]) =>
   packs.some((p) => p.id || p.imageUrl || [p.size, p.label, p.opening, p.cost, p.price, p.wholesale, p.alert].some((v) => v.trim()));
@@ -154,12 +164,15 @@ export function draftFromVariants(
   tax?: { rate: number | null | undefined; mode: TaxMode | null | undefined },
 ): OptionsDraft {
   const list = variants || [];
-  const looseV = list.find((v) => v.sellType === "LOOSE");
+  const looseVs = list.filter((v) => v.sellType === "LOOSE");
+  const looseV = looseVs[0];
   const packsV = list.filter((v) => v.sellType !== "LOOSE");
   const mode: SellMode = looseV && packsV.length ? "BOTH" : looseV ? "LOOSE" : "PACKAGED";
-  const loose: LooseDraft = looseV
-    ? {
+  const looseDraftOf = (looseV: ProductVariant): LooseDraft => ({
+        key: looseV.id,
         id: looseV.id,
+        label: looseV.label || "",
+        imageUrl: looseV.imageUrl || null,
         unit: looseV.unit || "kg",
         opening: "",
         cost: str(looseV.cost),
@@ -171,8 +184,9 @@ export function draftFromVariants(
         priceRows: tierRows(looseV.priceTiers, (looseV.unit || "kg") as Unit),
         wholesaleRows: tierRows(looseV.wholesaleTiers, (looseV.unit || "kg") as Unit),
         wholesalePrice: looseV.wholesalePrice ? str(looseV.wholesalePrice) : "",
-      }
-    : emptyLoose();
+      });
+  const loose: LooseDraft = looseV ? looseDraftOf(looseV) : emptyLoose();
+  const extraLoose: LooseDraft[] = looseVs.slice(1).map(looseDraftOf);
   const packs: PackDraft[] = packsV.length
     ? packsV.map((v) => ({
         key: v.id,
@@ -192,7 +206,7 @@ export function draftFromVariants(
         imageUrl: v.imageUrl || null,
       }))
     : [emptyPack()];
-  return { mode, loose, packs, gst: emptyGstDraft(tax?.rate ?? null, tax?.mode || "inclusive") };
+  return { mode, loose, extraLoose, packs, gst: emptyGstDraft(tax?.rate ?? null, tax?.mode || "inclusive") };
 }
 
 /** Checks the draft and turns it into what the database function takes (base units). */
@@ -209,15 +223,27 @@ export function draftToStockItems(draft: OptionsDraft): { items?: StockItemInput
 
   if (draft.mode === "NONE") return { error: "Choose the selling type: Loose or Packaged." };
 
-  if (draft.mode !== "PACKAGED") {
-    const l = draft.loose;
-    if (!LOOSE_UNITS.includes(l.unit)) return { error: "Loose stock is sold by weight or volume: pick mg, g, kg, ml or L." };
+  const looseList = draft.mode !== "PACKAGED" ? [draft.loose, ...(draft.extraLoose || [])] : [];
+  const multi = looseList.length > 1;
+  if (multi) {
+    const names = new Set<string>();
+    for (const [i, v] of looseList.entries()) {
+      const n = v.label.trim();
+      if (!n) return { error: `Variant ${i + 1}: enter a variant name (for example Big, Medium, Ooty).` };
+      if (/^[\d.,\s]+$/.test(n)) return { error: `Variant "${n}": use a name, not only a number.` };
+      if (names.has(n.toLowerCase())) return { error: `Two variants are called "${n}". Give each variant a different name.` };
+      names.add(n.toLowerCase());
+    }
+  }
+  for (const [vi, l] of looseList.entries()) {
+    const vn = multi ? `${l.label.trim()}: ` : "";
+    if (!LOOSE_UNITS.includes(l.unit)) return { error: `${vn}Loose stock is sold by weight or volume: pick mg, g, kg, ml or L.` };
     let price: number | string = 0;
     let tiers: { qty_base: number; price: number }[] | undefined;
     const parsed = priceRowsToTiers(l.priceRows, l.unit);
-    if (parsed.error) return { error: `Loose retail price · ${parsed.error}` };
+    if (parsed.error) return { error: `${vn}Loose price · ${parsed.error}` };
     const photoOnly = l.priceRows.findIndex((r) => r.imageUrl && !r.qty.trim() && !r.price.trim());
-    if (photoOnly >= 0) return { error: `Loose retail price · Row ${photoOnly + 1}: enter the quantity and price for this image, or remove the image.` };
+    if (photoOnly >= 0) return { error: `${vn}Loose price · Row ${photoOnly + 1}: enter the quantity and price for this image, or remove the image.` };
     const parsedW = priceRowsToTiers(l.wholesaleRows || [], l.unit);
     if (parsedW.error) return { error: `Loose wholesale price · ${parsedW.error}` };
     const photoOnlyW = (l.wholesaleRows || []).findIndex((r) => r.imageUrl && !r.qty.trim() && !r.price.trim());
@@ -227,19 +253,19 @@ export function draftToStockItems(draft: OptionsDraft): { items?: StockItemInput
     const pricingMode: "PER_UNIT" | "FIXED" = keepPerUnit ? "PER_UNIT" : "FIXED";
     if (pricingMode === "FIXED") {
       tiers = parsed.tiers || [];
-      if (tiers.length === 0) return { error: "Enter at least one quantity and its selling price for the loose stock." };
+      if (tiers.length === 0) return { error: `${vn}Enter at least one quantity and its selling price.` };
       // Kept per unit as well (smallest quantity's rate) for stock value and older screens.
       price = Math.round((tiers[0].price / (tiers[0].qty_base / toBase(1, l.unit))) * 100) / 100;
     } else {
       price = money(l.price, `loose selling price (per ${unitLabel(l.unit)})`, true);
-      if (typeof price === "string") return { error: price };
+      if (typeof price === "string") return { error: vn + price };
     }
     const cost = money(l.cost, `loose cost price (per ${unitLabel(l.unit)})`, false);
-    if (typeof cost === "string") return { error: cost };
+    if (typeof cost === "string") return { error: vn + cost };
     const opening = parseNonNegative(l.opening);
-    if (!l.id && opening === null) return { error: "Loose opening quantity must be 0 or more." };
+    if (!l.id && opening === null) return { error: `${vn}Opening quantity must be 0 or more.` };
     const alert = parseNonNegative(l.alert);
-    if (alert === null) return { error: "Loose low-stock alert must be 0 or more." };
+    if (alert === null) return { error: `${vn}Low-stock alert must be 0 or more.` };
     let wholesalePrice: number | null = null;
     if (pricingMode === "PER_UNIT" && l.wholesalePrice.trim()) {
       const w = money(l.wholesalePrice, `loose wholesale price (per ${unitLabel(l.unit)})`, true);
@@ -250,12 +276,14 @@ export function draftToStockItems(draft: OptionsDraft): { items?: StockItemInput
       id: l.id,
       sell_type: "LOOSE",
       unit: l.unit,
+      label: multi ? l.label.trim() : l.label.trim() || null,
+      image_url: l.imageUrl || null,
       cost_price: cost,
       selling_price: price,
       low_stock_qty: toBase(alert, l.unit),
       opening_qty: l.id ? undefined : toBase(opening || 0, l.unit),
       show_in_billing: l.showInBilling,
-      sort_order: 0,
+      sort_order: vi,
       pricing_mode: pricingMode,
       price_tiers: tiers,
       wholesale_price: wholesalePrice,
@@ -302,7 +330,7 @@ export function draftToStockItems(draft: OptionsDraft): { items?: StockItemInput
         low_stock_qty: alert,
         opening_qty: p.id ? undefined : opening || 0,
         show_in_billing: p.showInBilling,
-        sort_order: i + 1,
+        sort_order: looseList.length + i + 1,
         image_url: p.imageUrl || null,
       });
     }
@@ -556,85 +584,25 @@ function GstConfig({
 }
 
 /** Sections 2 onwards of the product form: how the product is sold, its GST, then pricing and stock per option. */
-export default function SellingOptionsEditor({
-  draft,
-  onChange,
-  section,
-  isEdit,
-  lang = "en",
-  shopGst = { on: false, rate: 0, mode: "inclusive" },
+/** The fields of one loose variant: unit, stock, cost, quantity -> price rows, low-stock alert. */
+function LooseFields({
+  l,
+  setLoose,
+  lang,
+  lbl,
 }: {
-  draft: OptionsDraft;
-  onChange: (next: OptionsDraft) => void;
-  section: (n: string, title: React.ReactNode, sub?: string) => React.ReactNode;
-  isEdit: boolean;
-  /** English / தமிழ் for the fixed labels only (Inventory → Add New Product switch). */
-  lang?: UiLang;
-  /** The shop's billing default, used by products whose GST is not set. */
-  shopGst?: { on: boolean; rate: number; mode: TaxMode };
+  l: LooseDraft;
+  setLoose: (patch: Partial<LooseDraft>) => void;
+  lang: UiLang;
+  lbl: string;
 }) {
-  const setGst = (gst: GstDraft) => onChange({ ...draft, gst });
-  const setLoose = (patch: Partial<LooseDraft>) => onChange({ ...draft, loose: { ...draft.loose, ...patch } });
-  const setPack = (key: string, patch: Partial<PackDraft>) =>
-    onChange({ ...draft, packs: draft.packs.map((p) => (p.key === key ? { ...p, ...patch } : p)) });
-  const addPack = () => onChange({ ...draft, packs: [...draft.packs, emptyPack()] });
-  const [packImgErr, setPackImgErr] = useState<Record<string, string>>({});
-  const setPackErr = (key: string, msg: string | null) =>
-    setPackImgErr((prev) => {
-      const next = { ...prev };
-      if (msg) next[key] = msg;
-      else delete next[key];
-      return next;
-    });
-  const removePack = (key: string) => onChange({ ...draft, packs: draft.packs.filter((p) => p.key !== key) });
-
-  // One product is Loose or Packaged. Picking one freezes the other box; "Change" releases it on a new product.
-  // A saved product keeps its type: the other type is a separate product.
-  // Only products saved with both (before that choice was removed) can still drop one of the two.
-  const showLoose = draft.mode === "LOOSE" || draft.mode === "BOTH";
-  const showPacks = draft.mode === "PACKAGED" || draft.mode === "BOTH";
-  const savedType: SellMode | null =
-    draft.mode === "LOOSE" && draft.loose.id ? "LOOSE" : draft.mode === "PACKAGED" && draft.packs.some((p) => p.id) ? "PACKAGED" : null;
-  const setType = (mode: "NONE" | "LOOSE" | "PACKAGED") => {
-    if (mode === draft.mode) return;
-    if (uploadsInFlight() > 0) {
-      window.alert("An image is still uploading. Change the selling type when it has finished.");
-      return;
-    }
-    const dropped = [
-      mode !== "LOOSE" && showLoose && looseTyped(draft.loose) ? "Loose" : "",
-      mode !== "PACKAGED" && showPacks && packsTyped(draft.packs) ? "Packaged" : "",
-    ].filter(Boolean);
-    if (dropped.length && !window.confirm(`Change the selling type? The ${dropped.join(" and ")} details entered in this form will be cleared.`)) return;
-    setPriceOpen(false);
-    setPackImgErr({});
-    onChange({
-      ...draft,
-      mode,
-      loose: mode === "LOOSE" ? draft.loose : emptyLoose(),
-      packs: mode === "PACKAGED" && draft.packs.length ? draft.packs : [emptyPack()],
-    });
-  };
-
-  const l = draft.loose;
-  // Tamil labels are longer: give every label in a row the same taller space so the boxes stay level.
-  const lbl = lang === "ta" ? pfLabel.replace("min-h-[24px]", "min-h-[40px]") : pfLabel;
   const lu = unitLabel(l.unit);
   const [priceOpen, setPriceOpen] = useState(false);
-  const [priceTab, setPriceTab] = useState<"retail" | "wholesale">("retail");
   const priced = (rows: PriceRow[]) =>
     (rows || [])
       .map((r) => ({ qtyBase: toBase(parsePositive(r.qty) ?? 0, l.unit), price: parsePositive(r.price) ?? 0 }))
       .filter((t) => t.qtyBase > 0 && t.price > 0);
   const pricedTiers = priced(l.priceRows);
-  const pricedWholesale = priced(l.wholesaleRows);
-  const copyRetailQtys = () =>
-    setLoose({
-      wholesaleRows: [
-        ...l.priceRows.filter((r) => r.qty.trim()).map((r) => ({ key: newKey(), qty: r.qty, price: "", imageUrl: null })),
-        emptyPriceRow(),
-      ],
-    });
 
   // Rows are typed in the unit, so they follow it: 1 kg stays "1" and now reads 1 g. Switching between
   // weight and volume would mislabel prices, so that asks first.
@@ -650,74 +618,6 @@ export default function SellingOptionsEditor({
 
   return (
     <>
-      {/* 2. How it is sold */}
-      <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
-        {section("2", <L lang={lang} k="sellingType">Selling Type</L>, "Loose by weight / volume, or ready packs")}
-        <div className="grid grid-cols-2 gap-2">
-          {([
-            ["LOOSE", "Loose", "Weighed or measured at the counter", "loose"],
-            ["PACKAGED", "Packaged", "Sold as packets / bottles", "packaged"],
-          ] as const).map(([mode, title, sub, key]) => (
-            <button
-              key={mode}
-              type="button"
-              aria-pressed={draft.mode === mode}
-              disabled={(draft.mode === "LOOSE" || draft.mode === "PACKAGED") && draft.mode !== mode}
-              onClick={() => setType(mode)}
-              className={`rounded-xl border-2 px-3 py-2.5 text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:bg-black/5 disabled:opacity-50 disabled:hover:border-black/10 ${
-                draft.mode === mode ? "border-[#002A9A] bg-[#E6EEFD]" : "border-black/10 bg-white hover:border-[#2F6FED]"
-              }`}
-            >
-              <p className={`text-[11px] font-black uppercase tracking-wider ${draft.mode === mode ? "text-[#002A9A]" : "text-black"}`}><L lang={lang} k={key}>{title}</L></p>
-              <p className="text-[9px] font-semibold text-black/65 leading-snug">{sub}</p>
-            </button>
-          ))}
-        </div>
-        {draft.mode === "NONE" && <p className={pfHint}>Choose one to continue.</p>}
-        {!savedType && (draft.mode === "LOOSE" || draft.mode === "PACKAGED") && (
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-semibold text-black/65">
-            <span>{draft.mode === "LOOSE" ? "Packaged" : "Loose"} is frozen because {draft.mode === "LOOSE" ? "Loose" : "Packaged"} is selected.</span>
-            <button
-              type="button"
-              onClick={() => setType("NONE")}
-              className="rounded-lg border border-[#2F6FED]/70 bg-white px-2.5 py-1 text-[10px] font-black text-[#001F73] hover:bg-[#E6EEFD] transition-colors cursor-pointer"
-            >
-              Change
-            </button>
-          </div>
-        )}
-        {savedType && (
-          <p className={`${pfHint} flex items-start gap-1`}>
-            <Info className="w-3 h-3 mt-px shrink-0" />
-            {`Saved as ${savedType === "LOOSE" ? "Loose" : "Packaged"}. To sell it ${savedType === "LOOSE" ? "in packs" : "loose"} too, add a separate product.`}
-          </p>
-        )}
-        {draft.mode === "BOTH" && (
-          <p className={`${pfHint} flex items-start gap-1 text-[#001F73]`}>
-            <Info className="w-3 h-3 mt-px shrink-0" />
-            This product was saved with loose stock and packs together, which is no longer offered for new products. Both
-            parts below keep working. Picking Loose or Packaged removes the other part (only when its stock is 0).
-          </p>
-        )}
-      </section>
-
-      {/* 3. GST: always first, before the loose or packaged details */}
-      <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
-        {section("3", <L lang={lang} k="gstSettings">GST</L>, "Applies to every price of this product")}
-        <GstConfig gst={draft.gst} onChange={setGst} shopGst={shopGst} lang={lang} lbl={lbl} />
-      </section>
-
-      {/* 4a. Loose */}
-      {showLoose && (
-      <fieldset aria-label="Loose details" className="min-w-0">
-        <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
-          <div className="flex items-start justify-between gap-3">
-            {section("4", <L lang={lang} k="looseStock">Loose Stock</L>, "Weighed or measured at the counter; never gets a barcode")}
-            <div className="flex items-center gap-2 pt-0.5">
-              <span className="text-[9px] font-black uppercase tracking-wider text-black/65">In billing</span>
-              <Toggle on={l.showInBilling} onChange={(v) => setLoose({ showInBilling: v })} label="Show loose in billing" />
-            </div>
-          </div>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div className="max-sm:col-span-2">
               <label className={lbl}><span><L lang={lang} k="measurementUnit">Measurement Unit</L></span></label>
@@ -806,10 +706,240 @@ export default function SellingOptionsEditor({
               ? "Stock changes go through Adjust Stock so every change is logged. The unit is fixed once saved."
               : "Loose stock never gets a barcode."}
           </p>
+    </>
+  );
+}
+
+export default function SellingOptionsEditor({
+  draft,
+  onChange,
+  section,
+  isEdit,
+  lang = "en",
+  shopGst = { on: false, rate: 0, mode: "inclusive" },
+}: {
+  draft: OptionsDraft;
+  onChange: (next: OptionsDraft) => void;
+  section: (n: string, title: React.ReactNode, sub?: string) => React.ReactNode;
+  isEdit: boolean;
+  /** English / தமிழ் for the fixed labels only (Inventory → Add New Product switch). */
+  lang?: UiLang;
+  /** The shop's billing default, used by products whose GST is not set. */
+  shopGst?: { on: boolean; rate: number; mode: TaxMode };
+}) {
+  const setGst = (gst: GstDraft) => onChange({ ...draft, gst });
+    const setPack = (key: string, patch: Partial<PackDraft>) =>
+    onChange({ ...draft, packs: draft.packs.map((p) => (p.key === key ? { ...p, ...patch } : p)) });
+  const addPack = () => onChange({ ...draft, packs: [...draft.packs, emptyPack()] });
+  const [packImgErr, setPackImgErr] = useState<Record<string, string>>({});
+  const setPackErr = (key: string, msg: string | null) =>
+    setPackImgErr((prev) => {
+      const next = { ...prev };
+      if (msg) next[key] = msg;
+      else delete next[key];
+      return next;
+    });
+  const removePack = (key: string) => onChange({ ...draft, packs: draft.packs.filter((p) => p.key !== key) });
+
+  // One product is Loose or Packaged. Picking one freezes the other box; "Change" releases it on a new product.
+  // A saved product keeps its type: the other type is a separate product.
+  // Only products saved with both (before that choice was removed) can still drop one of the two.
+  const showLoose = draft.mode === "LOOSE" || draft.mode === "BOTH";
+  const showPacks = draft.mode === "PACKAGED" || draft.mode === "BOTH";
+  const savedType: SellMode | null =
+    draft.mode === "LOOSE" && draft.loose.id ? "LOOSE" : draft.mode === "PACKAGED" && draft.packs.some((p) => p.id) ? "PACKAGED" : null;
+  const setType = (mode: "NONE" | "LOOSE" | "PACKAGED") => {
+    if (mode === draft.mode) return;
+    if (uploadsInFlight() > 0) {
+      window.alert("An image is still uploading. Change the selling type when it has finished.");
+      return;
+    }
+    const dropped = [
+      mode !== "LOOSE" && showLoose && [draft.loose, ...(draft.extraLoose || [])].some(looseTyped) ? "Loose" : "",
+      mode !== "PACKAGED" && showPacks && packsTyped(draft.packs) ? "Packaged" : "",
+    ].filter(Boolean);
+    if (dropped.length && !window.confirm(`Change the selling type? The ${dropped.join(" and ")} details entered in this form will be cleared.`)) return;
+    setPackImgErr({});
+    onChange({
+      ...draft,
+      mode,
+      loose: mode === "LOOSE" ? draft.loose : emptyLoose(),
+      extraLoose: mode === "LOOSE" ? draft.extraLoose || [] : [],
+      packs: mode === "PACKAGED" && draft.packs.length ? draft.packs : [emptyPack()],
+    });
+  };
+
+  // Loose variants: the first loose block plus any extra ones. With two or more, each needs a name.
+  const looseList = [draft.loose, ...(draft.extraLoose || [])];
+  const hasVariants = looseList.length > 1;
+  const setLooseAt = (key: string, patch: Partial<LooseDraft>) =>
+    draft.loose.key === key
+      ? onChange({ ...draft, loose: { ...draft.loose, ...patch } })
+      : onChange({ ...draft, extraLoose: draft.extraLoose.map((v) => (v.key === key ? { ...v, ...patch } : v)) });
+  const addLooseVariant = () => onChange({ ...draft, extraLoose: [...(draft.extraLoose || []), emptyLoose(draft.loose.unit)] });
+  const removeLoose = (key: string) => {
+    const v = looseList.find((x) => x.key === key);
+    if (v && (v.stockBase ?? 0) > 0) {
+      window.alert(`"${v.label.trim() || "This variant"}" still has stock. Use Adjust Stock to bring it to 0 before removing it.`);
+      return;
+    }
+    if (draft.loose.key === key) {
+      const [next, ...rest] = draft.extraLoose;
+      if (!next) return;
+      onChange({ ...draft, loose: next, extraLoose: rest });
+    } else {
+      onChange({ ...draft, extraLoose: draft.extraLoose.filter((x) => x.key !== key) });
+    }
+  };
+  const [variantImgErr, setVariantImgErr] = useState<Record<string, string>>({});
+  const setVariantErr = (key: string, msg: string | null) =>
+    setVariantImgErr((prev) => {
+      const next = { ...prev };
+      if (msg) next[key] = msg;
+      else delete next[key];
+      return next;
+    });
+  // Tamil labels are longer: give every label in a row the same taller space so the boxes stay level.
+  const lbl = lang === "ta" ? pfLabel.replace("min-h-[24px]", "min-h-[40px]") : pfLabel;
+  return (
+    <>
+      {/* 2. How it is sold */}
+      <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
+        {section("2", <L lang={lang} k="sellingType">Selling Type</L>, "Loose by weight / volume, or ready packs")}
+        <div className="grid grid-cols-2 gap-2">
+          {([
+            ["LOOSE", "Loose", "Weighed or measured at the counter", "loose"],
+            ["PACKAGED", "Packaged", "Sold as packets / bottles", "packaged"],
+          ] as const).map(([mode, title, sub, key]) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={draft.mode === mode}
+              disabled={(draft.mode === "LOOSE" || draft.mode === "PACKAGED") && draft.mode !== mode}
+              onClick={() => setType(mode)}
+              className={`rounded-xl border-2 px-3 py-2.5 text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:bg-black/5 disabled:opacity-50 disabled:hover:border-black/10 ${
+                draft.mode === mode ? "border-[#002A9A] bg-[#E6EEFD]" : "border-black/10 bg-white hover:border-[#2F6FED]"
+              }`}
+            >
+              <p className={`text-[11px] font-black uppercase tracking-wider ${draft.mode === mode ? "text-[#002A9A]" : "text-black"}`}><L lang={lang} k={key}>{title}</L></p>
+              <p className="text-[9px] font-semibold text-black/65 leading-snug">{sub}</p>
+            </button>
+          ))}
+        </div>
+        {draft.mode === "NONE" && <p className={pfHint}>Choose one to continue.</p>}
+        {!savedType && (draft.mode === "LOOSE" || draft.mode === "PACKAGED") && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-semibold text-black/65">
+            <span>{draft.mode === "LOOSE" ? "Packaged" : "Loose"} is frozen because {draft.mode === "LOOSE" ? "Loose" : "Packaged"} is selected.</span>
+            <button
+              type="button"
+              onClick={() => setType("NONE")}
+              className="rounded-lg border border-[#2F6FED]/70 bg-white px-2.5 py-1 text-[10px] font-black text-[#001F73] hover:bg-[#E6EEFD] transition-colors cursor-pointer"
+            >
+              Change
+            </button>
+          </div>
+        )}
+        {savedType && (
+          <p className={`${pfHint} flex items-start gap-1`}>
+            <Info className="w-3 h-3 mt-px shrink-0" />
+            {`Saved as ${savedType === "LOOSE" ? "Loose" : "Packaged"}. To sell it ${savedType === "LOOSE" ? "in packs" : "loose"} too, add a separate product.`}
+          </p>
+        )}
+        {draft.mode === "BOTH" && (
+          <p className={`${pfHint} flex items-start gap-1 text-[#001F73]`}>
+            <Info className="w-3 h-3 mt-px shrink-0" />
+            This product was saved with loose stock and packs together, which is no longer offered for new products. Both
+            parts below keep working. Picking Loose or Packaged removes the other part (only when its stock is 0).
+          </p>
+        )}
+      </section>
+
+      {/* 3. GST: always first, before the loose or packaged details */}
+      <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
+        {section("3", <L lang={lang} k="gstSettings">GST</L>, "Applies to every price of this product")}
+        <GstConfig gst={draft.gst} onChange={setGst} shopGst={shopGst} lang={lang} lbl={lbl} />
+      </section>
+
+      {/* 4a. Loose: one block per variant (a product without variants has one, unnamed) */}
+      {showLoose && (
+      <fieldset aria-label="Loose details" className="min-w-0">
+        <section className="rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
+          <div className="flex items-start justify-between gap-3">
+            {section("4", <L lang={lang} k="looseStock">Loose Stock</L>, hasVariants ? "Each variant has its own name, price and stock" : "Weighed or measured at the counter; never gets a barcode")}
+            {!hasVariants && (
+              <div className="flex items-center gap-2 pt-0.5">
+                <span className="text-[9px] font-black uppercase tracking-wider text-black/65">In billing</span>
+                <Toggle on={draft.loose.showInBilling} onChange={(v) => setLooseAt(draft.loose.key, { showInBilling: v })} label="Show loose in billing" />
+              </div>
+            )}
+          </div>
+          {!hasVariants ? (
+            <LooseFields l={draft.loose} setLoose={(patch) => setLooseAt(draft.loose.key, patch)} lang={lang} lbl={lbl} />
+          ) : (
+            <div className="space-y-2.5">
+              {looseList.map((v, i) => (
+                <div key={v.key} className="rounded-xl border border-black/5 bg-[#F3F7FF] p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <p className="min-w-0 truncate text-[11px] font-black text-[#001F73]">
+                      {v.label.trim() || `Variant ${i + 1}`}
+                      {v.id ? <span className="ml-2 text-[10px] font-semibold text-black/60">{formatBaseQty(v.stockBase ?? 0, measureOf(v.unit))} in stock</span> : null}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[9px] font-black uppercase tracking-wider text-black/65">In billing</span>
+                      <Toggle on={v.showInBilling} onChange={(on) => setLooseAt(v.key, { showInBilling: on })} label={`Show ${v.label.trim() || "this variant"} in billing`} />
+                      <button
+                        type="button"
+                        onClick={() => removeLoose(v.key)}
+                        className="w-7 h-7 flex items-center justify-center rounded-lg bg-[#FEE2E2] text-[#DC2626] hover:bg-[#FECACA] transition-colors cursor-pointer"
+                        title={(v.stockBase ?? 0) > 0 ? "Bring its stock to 0 with Adjust Stock before removing" : "Remove variant"}
+                        aria-label="Remove variant"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mb-3 grid grid-cols-[58px_minmax(0,1fr)] gap-3">
+                    <div>
+                      <label className={lbl}><span><L lang={lang} k="productImage">Image</L></span></label>
+                      <div className="flex h-10 items-center">
+                        <VariantImageField
+                          value={v.imageUrl}
+                          label={v.label.trim() || "this variant"}
+                          onChange={(url) => setLooseAt(v.key, { imageUrl: url })}
+                          onError={(msg) => setVariantErr(v.key, msg)}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className={lbl}><span>Variant Name <span className="text-[#DC2626]">*</span></span></label>
+                      <input
+                        className={`${pfInput} font-bold`}
+                        placeholder="e.g., Big, Medium, Small, Ooty"
+                        value={v.label}
+                        maxLength={40}
+                        onChange={(e) => setLooseAt(v.key, { label: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  {variantImgErr[v.key] && <p className="mb-2 text-[10px] font-bold text-[#DC2626]">{variantImgErr[v.key]}</p>}
+                  <LooseFields l={v} setLoose={(patch) => setLooseAt(v.key, patch)} lang={lang} lbl={lbl} />
+                </div>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={addLooseVariant}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[#002A9A]/60 bg-white px-3 py-2 text-[10px] font-black uppercase tracking-wider text-[#002A9A] hover:bg-[#E6EEFD] transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" /> {hasVariants ? "Add another variant" : "Add variants (sizes / grades)"}
+          </button>
+          {!hasVariants && (
+            <p className={pfHint}>Sell this product in more than one variant (for example Big / Medium / Small), each with its own price and stock.</p>
+          )}
         </section>
       </fieldset>
       )}
-
       {/* 4b. Packages */}
       {showPacks && (
       <fieldset aria-label="Packaged details" className="min-w-0">

@@ -196,6 +196,8 @@ export const INVENTORY_MIGRATION_HINT =
 export const friendlyStockError = (error: any): string => {
   if (isMissingInventorySchema(error)) return INVENTORY_MIGRATION_HINT;
   const msg = String(error?.message || error || 'Something went wrong');
+  if (/uq_psi_loose_variant_name/.test(msg)) return 'Two variants of this product have the same name. Give each variant a different name.';
+  if (/uq_psi_one_loose/.test(msg)) return 'The database still allows only one loose option per product. Run supabase_migrations/2026-12-30_loose_variants.sql, then try again.';
   const m = /^(INSUFFICIENT_STOCK|INVALID_SALE|INVALID_TOTALS|INVALID_PAYMENT|INVALID_OPTIONS|INVALID_ADJUSTMENT|INVALID_PACKING|INVALID_BARCODE|PRODUCT_NOT_FOUND):\s*([\s\S]*)$/.exec(msg);
   if (!m) return msg;
   return m[1] === 'INSUFFICIENT_STOCK' ? `Not enough stock: ${m[2]}` : m[2];

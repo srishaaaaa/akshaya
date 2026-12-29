@@ -775,8 +775,10 @@ CREATE TABLE IF NOT EXISTS public.product_stock_items (
 
 -- One barcode identifies exactly one selling option.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_psi_barcode ON public.product_stock_items (upper(barcode)) WHERE barcode IS NOT NULL;
--- At most one active Loose option per product.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_psi_one_loose ON public.product_stock_items (product_id) WHERE sell_type = 'LOOSE' AND is_active;
+-- Loose variants: several per product, each with its own name (Big / Medium / Small).
+DROP INDEX IF EXISTS public.uq_psi_one_loose;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_psi_loose_variant_name
+  ON public.product_stock_items (product_id, lower(COALESCE(label, ''))) WHERE sell_type = 'LOOSE' AND is_active;
 CREATE INDEX IF NOT EXISTS idx_psi_product ON public.product_stock_items (product_id);
 
 DROP TRIGGER IF EXISTS trg_psi_updated_at ON public.product_stock_items;

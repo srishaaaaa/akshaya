@@ -2099,7 +2099,8 @@ export default function POSBilling() {
       if (v.sellType === "LOOSE") return formatItemPrice({ sellType: v.sellType, unit, packType: v.packType ?? null, price });
       return cleanPrice(price);
     };
-    const optionName = (v: ProductVariant) => (v.sellType === "LOOSE" ? "Loose" : variantDisplayName(v.name));
+    // A loose variant is shown by its own name ("Big"); an unnamed loose option is "Loose".
+    const optionName = (v: ProductVariant) => (v.sellType === "LOOSE" ? v.name || "Loose" : variantDisplayName(v.name));
 
     // Variants shown under "Show Variants": each fixed loose quantity with its price, and each package size.
     const variantRows: VariantRow<ProductVariant>[] = [];
@@ -2120,7 +2121,7 @@ export default function POSBilling() {
           const low = optionIsLow(p, v);
           variantRows.push({
             key: `${v.id}:${t.id}`,
-            name: formatBaseQty(t.qtyBase, measureOf(unit)),
+            name: v.label ? `${v.label} · ${formatBaseQty(t.qtyBase, measureOf(unit))}` : formatBaseQty(t.qtyBase, measureOf(unit)),
             price: cleanPrice(t.price),
             priceNum: t.price,
             imageUrl: t.imageUrl || null,
@@ -2133,7 +2134,7 @@ export default function POSBilling() {
         const low = optionIsLow(p, v);
         variantRows.push({
           key: v.id,
-          name: "Loose",
+          name: optionName(v),
           price: optionPrice(v),
           priceNum: optionPriceIn(v, inventorySaleType) ?? 0,
           imageUrl: v.imageUrl || null,
@@ -2161,7 +2162,7 @@ export default function POSBilling() {
     // Product row of a product with variants: the loose stock that is left and / or all its packs together.
     const packs = options.filter((v) => v.sellType !== "LOOSE");
     const rowStock = [
-      ...options.filter((v) => v.sellType === "LOOSE").map(optionStockLabel),
+      ...options.filter((v) => v.sellType === "LOOSE").map((v) => (v.label ? `${v.label} ${optionStockLabel(v)}` : optionStockLabel(v))),
       ...(packs.length ? [totalPacksLabel(packs.map((v) => ({ stockBase: v.stockBase ?? v.stock, packType: v.packType })))] : []),
     ].join(" · ");
     // An option without a price in this list can't be counted, so the row says so.
@@ -4926,7 +4927,7 @@ export default function POSBilling() {
             p.name,
             p.category || "",
             v.sellType ? (loose ? "Loose" : "Packaged") : "Legacy variant",
-            loose ? "Loose" : v.name || "",
+            loose ? v.name || "Loose" : v.name || "",
             v.sellType ? (loose ? `per ${v.unit}` : (v.packType || "Pack").toLowerCase()) : "",
             optionStockLabel(v),
             r2(cost),
