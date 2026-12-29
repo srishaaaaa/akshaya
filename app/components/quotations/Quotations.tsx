@@ -201,7 +201,7 @@ export default function Quotations({
           <span className="mb-1.5 block text-[9px] font-black uppercase tracking-wider text-black">Search QT No</span>
           <div className="relative">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-black/65" />
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="e.g. QT-2026-00001" className={`${input} pl-9`} />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="e.g. QT-2026-HRYEJ" className={`${input} pl-9`} />
           </div>
         </label>
         <label className="block">
@@ -243,7 +243,7 @@ export default function Quotations({
               <div key={q.id} className="space-y-3 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold tabular-nums text-black">{q.quotation_no} <CreatedByBadge role={q.created_by} className="ml-1 align-middle" /></p>
+                    <div className="flex flex-col items-start gap-1"><p className="text-xs font-semibold tabular-nums text-black">{q.quotation_no}</p><CreatedByBadge role={q.created_by} /></div>
                     <p className="mt-0.5 text-sm font-bold text-black">{saleCustomerName(q.customer_name)}</p>
                     <p className="font-mono text-xs font-bold text-black">{q.phone || "-"}</p>
                   </div>
@@ -278,7 +278,7 @@ export default function Quotations({
               <tbody>
                 {list.map((q) => (
                   <tr key={q.id} className="border-b border-black/5 transition-colors hover:bg-[#F8FAFD]">
-                    <td className={`${cell} pl-4 whitespace-nowrap text-xs font-semibold tabular-nums text-black`}>{q.quotation_no}<CreatedByBadge role={q.created_by} className="mt-1 flex w-fit" /></td>
+                    <td className={`${cell} pl-4 whitespace-nowrap text-xs font-semibold tabular-nums text-black`}><div className="flex flex-col items-start gap-1"><span>{q.quotation_no}</span><CreatedByBadge role={q.created_by} /></div></td>
                     <td className={`${cell} text-xs font-bold text-black`}>
                       {saleCustomerName(q.customer_name)}
                       <span className="block font-mono text-[10px] font-semibold text-black/70">{q.phone || "-"}</span>

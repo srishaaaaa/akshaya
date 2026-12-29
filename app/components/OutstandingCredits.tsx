@@ -615,7 +615,7 @@ export default function OutstandingCredits({
                     <div key={order.id} className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <p className="font-black text-gray-900 text-sm">{saleCustomerName(order.customer_name)} <CreatedByBadge role={order.created_by} className="ml-1 align-middle" /></p>
+                          <div className="flex flex-col items-start gap-1"><p className="font-black text-gray-900 text-sm">{saleCustomerName(order.customer_name)}</p><CreatedByBadge role={order.created_by} /></div>
                           <p className="text-xs font-bold text-black mt-0.5">
                             {order.invoice_number || order.invoice_no || order.invoiceNo || order.order_id || `#INV-${String(order.id).slice(0, 8).toUpperCase()}`} • {order.customer_phone || "No phone"}
                           </p>
