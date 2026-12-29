@@ -29,7 +29,7 @@ const friendlyUploadError = (err: unknown): string => {
   const e = err as { message?: string; statusCode?: string | number; status?: number } | null;
   const msg = String(e?.message || err || '');
   const code = String(e?.statusCode ?? e?.status ?? '');
-  if (code === '413' || /maximum allowed size|too large|payload/i.test(msg)) return 'The photo is still too large after shrinking (over 200 KB). Try a smaller or simpler photo.';
+  if (code === '413' || /maximum allowed size|too large|payload/i.test(msg)) return 'The photo is still too large after shrinking (over 1 MB). Try a smaller or simpler photo.';
   if (/mime|content type|invalid_mime/i.test(msg) || code === '415') return 'Only JPG, JPEG, PNG or WEBP images can be uploaded.';
   if (/bucket not found/i.test(msg) || code === '404')
     return 'Photo storage is not set up yet. Run supabase_migrations/2026-12-16_variant_images.sql in Supabase, then try again.';

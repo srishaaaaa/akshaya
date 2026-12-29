@@ -53,9 +53,9 @@ CREATE TRIGGER trg_orders_log_delete
 -- The log only needs to cover the time a screen stays open: keep 30 days.
 DELETE FROM public.deleted_rows WHERE deleted_at < now() - INTERVAL '30 days';
 
--- 3. Photo storage: product photos are shrunk to a few KB before upload, so 200 KB a file is
+-- 3. Photo storage: product photos are shrunk to a few KB before upload, so 1 MB a file is
 --    plenty. Only JPG / PNG / WEBP pictures are accepted: no PDF (or any other file) can be stored.
 UPDATE storage.buckets
-   SET file_size_limit = 204800,
+   SET file_size_limit = 1048576,
        allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp']
  WHERE id = 'product-images';
