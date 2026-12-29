@@ -28,7 +28,29 @@ ON CONFLICT (sku) DO UPDATE
       gst_rate = COALESCE(public.products.gst_rate, EXCLUDED.gst_rate),
       gst_mode = COALESCE(public.products.gst_mode, EXCLUDED.gst_mode);
 
--- One Loose (per kg) selling option per product, priced from the product.
+-- Products copied from the old app came over as "pieces" (one pack = 1 kg).
+-- Turn that option into Loose per kg: N pieces -> N kg (stored as mg).
+UPDATE public.product_stock_items s
+SET sell_type = 'LOOSE',
+    unit = 'kg',
+    pack_size = NULL,
+    pack_type = NULL,
+    barcode = NULL,
+    stock_qty = s.stock_qty * 1000000,
+    low_stock_qty = s.low_stock_qty * 1000000,
+    pricing_mode = 'PER_UNIT'
+FROM public.products p
+WHERE p.id = s.product_id
+  AND p.sku IN ('AP-PG', 'AP-LGC', 'AP-WG', 'AP-PSO', 'AP-WSO')
+  AND s.is_active
+  AND s.sell_type = 'PACKAGED'
+  AND s.unit = 'piece'
+  AND NOT EXISTS (
+    SELECT 1 FROM public.product_stock_items l
+    WHERE l.product_id = p.id AND l.sell_type = 'LOOSE' AND l.is_active
+  );
+
+-- Products with no selling option yet get one Loose (per kg) option, priced from the product.
 WITH catalogue(sku, opening_kg) AS (
   VALUES ('AP-PG', 100), ('AP-LGC', 100), ('AP-WG', 100), ('AP-PSO', 100), ('AP-WSO', 100)
 )
