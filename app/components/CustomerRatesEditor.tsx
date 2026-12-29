@@ -181,6 +181,16 @@ export default function CustomerRatesEditor({
   };
 
   const FINDER_LIMIT = 50;
+  // Beside the rate box: the list rate of the picked item and how far the customer rate is from it.
+  const formPid = productId || pickedProduct;
+  const formBase = formPid ? listPrice(formPid) : 0;
+  const formRate = Number(rate) || 0;
+  const formHint = !formPid
+    ? "Pick an item to see its list rate."
+    : formRate > 0 && formBase > 0 && formRate !== formBase
+      ? `List rate ${inr(formBase)}/kg · customer pays ${inr(Math.abs(formBase - formRate))} ${formRate < formBase ? "less" : "more"} per kg`
+      : `List rate ${inr(formBase)}/kg`;
+  const categoryOf = (id: string) => (products.find((x) => x.id === id)?.category || "").trim();
   const input =
     "h-10 w-full rounded-lg border border-black/10 bg-white px-3 text-xs font-semibold text-black outline-none focus:border-[#2F6FED] focus:ring-2 focus:ring-[#2F6FED]/20";
 
@@ -272,10 +282,10 @@ export default function CustomerRatesEditor({
       )}
 
       {/* Add / change a rate */}
-      <div className="flex flex-wrap items-end gap-2">
+      <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-12">
         {!customer && (
           <>
-            <label className="block min-w-[150px] flex-1">
+            <label className="block lg:col-span-3">
               <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Customer mobile</span>
               <input
                 className={input}
@@ -299,14 +309,14 @@ export default function CustomerRatesEditor({
                 ))}
               </datalist>
             </label>
-            <label className="block min-w-[150px] flex-1">
+            <label className="block lg:col-span-3">
               <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Customer name</span>
               <input className={input} placeholder="Optional" value={name} onChange={(e) => setName(e.target.value)} />
             </label>
           </>
         )}
         {!productId && (
-          <label className="block min-w-[220px] flex-[1.6]">
+          <label className="block sm:col-span-2 lg:col-span-6">
             <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Product</span>
             <select className={input} value={pickedProduct} onChange={(e) => setPickedProduct(e.target.value)}>
               <option value="">Select a product…</option>
@@ -322,7 +332,7 @@ export default function CustomerRatesEditor({
             </select>
           </label>
         )}
-        <label className="block min-w-[140px] flex-1">
+        <label className={`block ${customer ? "lg:col-span-3" : "lg:col-span-4"}`}>
           <span className="mb-1 block whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-black/60">Customer rate / kg (₹)</span>
           <input
             className={input}
@@ -335,11 +345,16 @@ export default function CustomerRatesEditor({
             onChange={(e) => setRate(e.target.value)}
           />
         </label>
+        {!customer && (
+          <div className="flex h-10 items-center rounded-lg border border-dashed border-black/15 bg-black/[0.02] px-3 text-[11px] font-semibold text-black/55 lg:col-span-5">
+            {formHint}
+          </div>
+        )}
         <button
           type="button"
           disabled={saving}
           onClick={() => void handleSave()}
-          className="h-10 shrink-0 rounded-lg bg-[#1D4ED8] px-5 text-[11px] max-sm:w-full font-black uppercase tracking-wider text-white hover:bg-[#1E3A8A] disabled:opacity-60 flex items-center justify-center gap-1.5 cursor-pointer"
+          className="h-10 w-full rounded-lg bg-[#1D4ED8] px-5 text-[11px] lg:col-span-3 font-black uppercase tracking-wider text-white hover:bg-[#1E3A8A] disabled:opacity-60 flex items-center justify-center gap-1.5 cursor-pointer"
         >
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
           Save rate
@@ -378,16 +393,33 @@ export default function CustomerRatesEditor({
       ) : (
         <div className="max-h-64 overflow-y-auto divide-y divide-black/5 rounded-lg border border-black/10">
           {shownSorted.length === 0 && <p className="px-3 py-3 text-center text-xs font-semibold text-black/45">No saved rates match.</p>}
+          {shownSorted.length > 0 && (
+            <div className={`sticky top-0 z-10 hidden items-center gap-3 border-b border-black/10 bg-[#F7F9FE] px-3 py-2 text-[9px] font-black uppercase tracking-wider text-black/55 sm:grid ${customer ? "sm:grid-cols-[minmax(0,1fr)_120px_36px]" : "sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_120px_36px]"}`}>
+              {!customer && <span>Customer</span>}
+              <span>Item</span>
+              <span className="text-right">Special rate</span>
+              <span />
+            </div>
+          )}
           {shownSorted.map((r) => {
             const base = listPrice(r.product_id);
+            const cat = categoryOf(r.product_id);
             return (
-              <div key={r.id} className="flex items-center gap-3 px-3 py-2 text-xs">
-                <div className="min-w-0 flex-1">
-                  <div className="font-bold text-black truncate">
-                    {customer ? productName(r.product_id) : r.customer_name || r.phone}
+              <div
+                key={r.id}
+                className={`grid grid-cols-[minmax(0,1fr)_auto_36px] items-center gap-3 px-3 py-2.5 text-xs hover:bg-[#F7F9FE] ${customer ? "sm:grid-cols-[minmax(0,1fr)_120px_36px]" : "sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_120px_36px]"}`}
+              >
+                {!customer && (
+                  <div className="min-w-0 max-sm:col-span-3">
+                    <div className="truncate font-bold text-black">{r.customer_name || "Unnamed customer"}</div>
+                    <div className="text-[10px] font-semibold text-black/50">+91 {r.phone}</div>
                   </div>
-                  <div className="text-[10px] font-semibold text-black/50">
-                    {customer ? `List rate ${inr(base)}/kg` : `+91 ${r.phone}`}
+                )}
+                <div className="min-w-0">
+                  <div className="truncate font-bold text-black">{productName(r.product_id)}</div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-black/50">
+                    {cat && <span className="rounded-full bg-[#E6EEFD] px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-[#1E3A8A]">{cat}</span>}
+                    <span>List {inr(base)}/kg</span>
                   </div>
                 </div>
                 <div className="text-right">
@@ -404,7 +436,7 @@ export default function CustomerRatesEditor({
                   title="Remove this rate"
                   disabled={removingId === r.id}
                   onClick={() => void handleRemove(r.id)}
-                  className="rounded-md border border-black/10 p-1.5 text-black/60 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                  className="justify-self-end rounded-md border border-black/10 p-1.5 text-black/60 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
                 >
                   {removingId === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
                 </button>
