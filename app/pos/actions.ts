@@ -424,6 +424,12 @@ export async function fetchOrders(): Promise<OrderWithRelations[]> {
   return serialize(await dbStore.listOrdersWithRelations());
 }
 
+/** Only the bills changed since `since` (less data than the whole list on every refresh). */
+export async function fetchOrdersDelta(since: string | null) {
+  await assertLoggedIn();
+  return serialize(await dbStore.listOrdersDelta(since));
+}
+
 export async function fetchOrderById(id: string): Promise<OrderWithRelations | null> {
   return serialize(await dbStore.getOrderWithRelations(id));
 }

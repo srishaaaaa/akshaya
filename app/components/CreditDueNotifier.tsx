@@ -40,7 +40,11 @@ export default function CreditDueNotifier() {
   useEffect(() => {
     let cancelled = false;
 
+    // Coming back to the window checks again, but at most once every 10 minutes (less database traffic).
+    let lastCheck = 0;
     const check = async () => {
+      if (Date.now() - lastCheck < 10 * 60 * 1000) return;
+      lastCheck = Date.now();
       try {
         const { data, error } = await supabase
           .from("orders")

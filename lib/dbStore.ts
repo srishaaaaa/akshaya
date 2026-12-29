@@ -410,6 +410,130 @@ const mapStatus = (rawStatus: any): AdvanceOrderStatus => {
   return 'PENDING';
 };
 
+/** Reads every row of a query, 1,000 at a time (the most the server returns in one request). */
+async function readAllPages(
+  page: (from: number, to: number) => PromiseLike<{ data: any[] | null; error: any }>,
+): Promise<{ rows: any[]; error: any }> {
+  const SIZE = 1000;
+  const rows: any[] = [];
+  for (let from = 0; ; from += SIZE) {
+    const { data, error } = await page(from, from + SIZE - 1);
+    if (error) return { rows, error };
+    rows.push(...(data || []));
+    if (!data || data.length < SIZE) return { rows, error: null };
+  }
+}
+
+/** Overlap when asking for changes: a bill saved in a slow transaction can carry a slightly older time. */
+const CHANGE_OVERLAP_MS = 2 * 60 * 1000;
+
+/** Bills changed since `since` (the cursor from the last call), bills to drop, and the next cursor. */
+export type OrdersDelta = { orders: OrderWithRelations[]; removedIds: string[]; cursor: string | null; full: boolean };
+
+/** Turns raw orders rows into the bills the screens show (advance holds that are not settled stay out). */
+async function mapOrderRows(data: any[]): Promise<OrderWithRelations[]> {
+  const visibleOrders = data.filter((o: any) => {
+    const isAdvance = o.is_advance === true || o.order_type === 'ADVANCE';
+    if (!isAdvance) return true; // Standard sale
+    return String(o.status || '').toUpperCase() === 'COMPLETED'; // Completed advance order
+  });
+
+  const oldCreators = await creatorsFromStockLog(visibleOrders);
+
+  return visibleOrders.map((o: any) => {
+    let items: any[] = [];
+    if (Array.isArray(o.items)) {
+      items = o.items;
+    } else if (typeof o.items === 'string') {
+      try { items = JSON.parse(o.items); } catch { items = []; }
+    }
+
+    const mappedItems: OrderItemRow[] = items.map((it: any, idx: number) => ({
+      id: String(it.id || `${o.id}-${idx}`),
+      order_id: String(o.id),
+      product_id: it.product_id ? String(it.product_id) : null,
+      snapshot_name: it.name || it.product_name || 'Item',
+      snapshot_price: Number(it.price || it.base_price || it.line_total || 0),
+      quantity: Number(it.quantity || it.qty || 1),
+      stock_item_id: it.stock_item_id ? String(it.stock_item_id) : null,
+      price_tier_id: it.price_tier_id ? String(it.price_tier_id) : null,
+      tier_qty_base: it.tier_qty_base != null ? Number(it.tier_qty_base) : null,
+      sell_type: it.sell_type === 'LOOSE' || it.sell_type === 'PACKAGED' ? it.sell_type : null,
+      unit: it.unit || null,              image_url: typeof it.image_url === 'string' ? it.image_url : null, ...lineTaxFields(it),
+    }));
+
+    const discount = Number(o.discount_amount ?? o.manual_discount_amount ?? 0);
+    const total = Number(o.total || o.grand_total || 0);
+    const rawSubtotal = Number(o.subtotal || (mappedItems.reduce((sum, it) => sum + (it.snapshot_price * it.quantity), 0)) || total);
+    // Very old bills saved no GST amount: what the total has over the items, delivery aside, was GST.
+    const overItems = Math.round((total - rawSubtotal - Number(o.delivery_charge || o.delivery_fee || 0)) * 100) / 100;
+    const isGst = Boolean(
+      Number(o.total_gst || o.gst_amount || 0) > 0 ||
+      o.is_gst ||
+      o.gst_enabled ||
+      (o.gst_enabled == null && o.is_gst == null && total > 0 && rawSubtotal > 0 && overItems > 0)
+    );
+    const gstAmount = Number(
+      o.total_gst ||
+      o.gst_amount ||
+      (isGst && overItems > 0 ? overItems : 0)
+    );
+    const subtotal = rawSubtotal > 0 && (rawSubtotal !== total || gstAmount === 0)
+      ? rawSubtotal
+      : (gstAmount > 0 ? total - gstAmount : total);
+    const gstPercentage = Number(
+      o.gst_percentage ||
+      o.gst_rate ||
+      (gstAmount > 0 && subtotal > 0 ? estimateGstPercent(gstAmount, total, o) : (isGst ? 18 : 0))
+    );
+
+    return {
+      id: String(o.id),
+      invoice_no: o.invoice_no || '',
+      invoiceNo: o.invoice_no || '',
+      customer_id: String(o.user_id || o.id),
+      customer_name: saleCustomerName(o.customer_name),
+      customer_phone: o.phone || '',
+      customer_address: o.address || null,
+      source: (o.order_mode || 'offline').toUpperCase() as 'ONLINE' | 'OFFLINE',
+      status: (o.status || 'COMPLETED').toUpperCase() as 'COMPLETED' | 'PENDING',
+      is_gst: isGst,
+      subtotal,
+      discount_type: String(o.manual_discount_type || '').toLowerCase() === 'percent' && metaToOrderFields(o).fields.manualDiscount !== undefined ? 'PERCENT' : 'FIXED',
+      discount_value: String(o.manual_discount_type || '').toLowerCase() === 'percent' && metaToOrderFields(o).fields.manualDiscount !== undefined ? Number(o.manual_discount_value || 0) : discount,
+      discount_amount: discount,
+      gst_percentage: metaToOrderFields(o).gstPercentage || gstPercentage,
+      gst_amount: gstAmount,
+      delivery_fee: Number(o.delivery_charge || o.delivery_fee || 0),
+      grand_total: total,
+      total,
+      cash_received: Number(o.cash_received ?? (Boolean(o.is_credit) ? 0 : total)),
+      amount_paid: o.amount_paid ?? undefined,
+      balance_due: o.balance_due ?? undefined,
+      due_date: o.credit_due_date || o.due_date || null,
+      split_cash: Number(metaToOrderFields(o).fields.split_cash) || 0,
+      split_gpay: Number(metaToOrderFields(o).fields.split_gpay) || 0,
+      ...metaToOrderFields(o).fields,
+      created_by: metaToOrderFields(o).fields.created_by || oldCreators.get(String(o.invoice_no)) || null,
+      payment_mode: (String(o.payment_mode || o.payment_method || 'CASH').toUpperCase()) as PaymentMode,
+      bill_date: o.created_at || new Date().toISOString(),
+      created_at: o.created_at || new Date().toISOString(),
+      coupon_code: o.coupon_code || null,
+      remarks: o.notes || o.remarks || null,
+      reference_number: o.reference_number || null,
+      quotation_no: (o.split_details && typeof o.split_details === 'object' && o.split_details.quotation_no) || null,
+      quotation_id: (o.split_details && typeof o.split_details === 'object' && o.split_details.quotation_id) || null,
+      is_credit: Boolean(o.is_credit || o.payment_mode === 'CREDIT' || o.payment_method === 'credit' || o.credit_status),
+      credit_status: o.credit_status || (o.is_credit || o.payment_mode === 'CREDIT' || o.payment_method === 'credit' ? 'outstanding' : null),
+      credit_due_date: o.credit_due_date || null,
+      credit_paid_at: o.credit_paid_at || null,
+      is_advance: Boolean(o.is_advance || o.order_type === 'ADVANCE'),
+      order_type: o.order_type || null,
+      items: mappedItems,
+    };
+  });
+}
+
 export const dbStore = {
   // â”€â”€ CATEGORIES â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   async listCategories(): Promise<Category[]> {
@@ -1346,114 +1470,15 @@ export const dbStore = {
   async listOrdersWithRelations(): Promise<OrderWithRelations[]> {
     if (isSupabaseConfigured) {
       try {
-        const { data, error } = await supabase
-          .from('orders')
-          .select('*')
-          .order('created_at', { ascending: false });
+        // The server hands out at most 1,000 rows a request: read in pages so no old bill drops out.
+        const { rows: data, error } = await readAllPages((from, to) =>
+          supabase.from('orders').select('*').order('created_at', { ascending: false }).order('id').range(from, to),
+        );
 
-        if (!error && data && data.length > 0) {
+        if (!error && data.length > 0) {
           // Client-side filter: Exclude active advance orders (PENDING / READY / CANCELLED),
           // show all regular sales AND advance orders that reached COMPLETED status
-          const visibleOrders = data.filter((o: any) => {
-            const isAdvance = o.is_advance === true || o.order_type === 'ADVANCE';
-            if (!isAdvance) return true; // Standard sale
-            return String(o.status || '').toUpperCase() === 'COMPLETED'; // Completed advance order
-          });
-
-          const oldCreators = await creatorsFromStockLog(visibleOrders);
-
-          return visibleOrders.map((o: any) => {
-            let items: any[] = [];
-            if (Array.isArray(o.items)) {
-              items = o.items;
-            } else if (typeof o.items === 'string') {
-              try { items = JSON.parse(o.items); } catch { items = []; }
-            }
-
-            const mappedItems: OrderItemRow[] = items.map((it: any, idx: number) => ({
-              id: String(it.id || `${o.id}-${idx}`),
-              order_id: String(o.id),
-              product_id: it.product_id ? String(it.product_id) : null,
-              snapshot_name: it.name || it.product_name || 'Item',
-              snapshot_price: Number(it.price || it.base_price || it.line_total || 0),
-              quantity: Number(it.quantity || it.qty || 1),
-              stock_item_id: it.stock_item_id ? String(it.stock_item_id) : null,
-              price_tier_id: it.price_tier_id ? String(it.price_tier_id) : null,
-              tier_qty_base: it.tier_qty_base != null ? Number(it.tier_qty_base) : null,
-              sell_type: it.sell_type === 'LOOSE' || it.sell_type === 'PACKAGED' ? it.sell_type : null,
-              unit: it.unit || null,              image_url: typeof it.image_url === 'string' ? it.image_url : null, ...lineTaxFields(it),
-            }));
-
-            const discount = Number(o.discount_amount ?? o.manual_discount_amount ?? 0);
-            const total = Number(o.total || o.grand_total || 0);
-            const rawSubtotal = Number(o.subtotal || (mappedItems.reduce((sum, it) => sum + (it.snapshot_price * it.quantity), 0)) || total);
-            // Very old bills saved no GST amount: what the total has over the items, delivery aside, was GST.
-            const overItems = Math.round((total - rawSubtotal - Number(o.delivery_charge || o.delivery_fee || 0)) * 100) / 100;
-            const isGst = Boolean(
-              Number(o.total_gst || o.gst_amount || 0) > 0 ||
-              o.is_gst ||
-              o.gst_enabled ||
-              (o.gst_enabled == null && o.is_gst == null && total > 0 && rawSubtotal > 0 && overItems > 0)
-            );
-            const gstAmount = Number(
-              o.total_gst ||
-              o.gst_amount ||
-              (isGst && overItems > 0 ? overItems : 0)
-            );
-            const subtotal = rawSubtotal > 0 && (rawSubtotal !== total || gstAmount === 0)
-              ? rawSubtotal
-              : (gstAmount > 0 ? total - gstAmount : total);
-            const gstPercentage = Number(
-              o.gst_percentage ||
-              o.gst_rate ||
-              (gstAmount > 0 && subtotal > 0 ? estimateGstPercent(gstAmount, total, o) : (isGst ? 18 : 0))
-            );
-
-            return {
-              id: String(o.id),
-              invoice_no: o.invoice_no || '',
-              invoiceNo: o.invoice_no || '',
-              customer_id: String(o.user_id || o.id),
-              customer_name: saleCustomerName(o.customer_name),
-              customer_phone: o.phone || '',
-              customer_address: o.address || null,
-              source: (o.order_mode || 'offline').toUpperCase() as 'ONLINE' | 'OFFLINE',
-              status: (o.status || 'COMPLETED').toUpperCase() as 'COMPLETED' | 'PENDING',
-              is_gst: isGst,
-              subtotal,
-              discount_type: String(o.manual_discount_type || '').toLowerCase() === 'percent' && metaToOrderFields(o).fields.manualDiscount !== undefined ? 'PERCENT' : 'FIXED',
-              discount_value: String(o.manual_discount_type || '').toLowerCase() === 'percent' && metaToOrderFields(o).fields.manualDiscount !== undefined ? Number(o.manual_discount_value || 0) : discount,
-              discount_amount: discount,
-              gst_percentage: metaToOrderFields(o).gstPercentage || gstPercentage,
-              gst_amount: gstAmount,
-              delivery_fee: Number(o.delivery_charge || o.delivery_fee || 0),
-              grand_total: total,
-              total,
-              cash_received: Number(o.cash_received ?? (Boolean(o.is_credit) ? 0 : total)),
-              amount_paid: o.amount_paid ?? undefined,
-              balance_due: o.balance_due ?? undefined,
-              due_date: o.credit_due_date || o.due_date || null,
-              split_cash: Number(metaToOrderFields(o).fields.split_cash) || 0,
-              split_gpay: Number(metaToOrderFields(o).fields.split_gpay) || 0,
-              ...metaToOrderFields(o).fields,
-              created_by: metaToOrderFields(o).fields.created_by || oldCreators.get(String(o.invoice_no)) || null,
-              payment_mode: (String(o.payment_mode || o.payment_method || 'CASH').toUpperCase()) as PaymentMode,
-              bill_date: o.created_at || new Date().toISOString(),
-              created_at: o.created_at || new Date().toISOString(),
-              coupon_code: o.coupon_code || null,
-              remarks: o.notes || o.remarks || null,
-              reference_number: o.reference_number || null,
-              quotation_no: (o.split_details && typeof o.split_details === 'object' && o.split_details.quotation_no) || null,
-              quotation_id: (o.split_details && typeof o.split_details === 'object' && o.split_details.quotation_id) || null,
-              is_credit: Boolean(o.is_credit || o.payment_mode === 'CREDIT' || o.payment_method === 'credit' || o.credit_status),
-              credit_status: o.credit_status || (o.is_credit || o.payment_mode === 'CREDIT' || o.payment_method === 'credit' ? 'outstanding' : null),
-              credit_due_date: o.credit_due_date || null,
-              credit_paid_at: o.credit_paid_at || null,
-              is_advance: Boolean(o.is_advance || o.order_type === 'ADVANCE'),
-              order_type: o.order_type || null,
-              items: mappedItems,
-            };
-          });
+          return await mapOrderRows(data);
         }
       } catch (err) {
         console.warn('Supabase orders fetch failed, falling back to local SQL:', err);
@@ -1485,6 +1510,46 @@ export const dbStore = {
       })) as OrderWithRelations[];
     } catch {
       return [];
+    }
+  },
+
+  /**
+   * The bill list for a screen that already has it: only bills changed since `since`, and the ids
+   * of bills deleted or no longer shown. With no `since` (first load), an old one, or a database
+   * without the 2026-12-30_reduce_egress.sql update, it sends every bill instead.
+   */
+  async listOrdersDelta(since: string | null): Promise<OrdersDelta> {
+    // Taken before reading, a little in the past, so a bill saved meanwhile is still asked for next time.
+    const nowCursor = () => new Date(Date.now() - 60_000).toISOString();
+    const fullList = async (): Promise<OrdersDelta> => {
+      let cursor: string | null = null;
+      if (isSupabaseConfigured) {
+        // No deletion log yet (update not run): no cursor, so every refresh keeps sending the full list.
+        const probe = await supabase.from('deleted_rows').select('id').limit(1);
+        cursor = probe.error ? null : nowCursor();
+      }
+      return { orders: await this.listOrdersWithRelations(), removedIds: [], cursor, full: true };
+    };
+
+    const sinceMs = since ? Date.parse(since) : NaN;
+    if (!isSupabaseConfigured || !Number.isFinite(sinceMs) || Date.now() - sinceMs > 7 * 24 * 3600 * 1000) return fullList();
+    const from = new Date(sinceMs - CHANGE_OVERLAP_MS).toISOString();
+    const next = nowCursor();
+    try {
+      const [changed, deleted] = await Promise.all([
+        readAllPages((a, b) => supabase.from('orders').select('*').gt('updated_at', from).order('updated_at').order('id').range(a, b)),
+        supabase.from('deleted_rows').select('row_id, deleted_at').eq('table_name', 'orders').gt('deleted_at', from).limit(5000),
+      ]);
+      if (changed.error || deleted.error) return fullList();
+      const orders = changed.rows.length ? await mapOrderRows(changed.rows) : [];
+      const shown = new Set(orders.map((o) => o.id));
+      const removedIds = [
+        ...changed.rows.map((r: any) => String(r.id)).filter((id: string) => !shown.has(id)),
+        ...(deleted.data || []).map((r: any) => String(r.row_id)),
+      ];
+      return { orders, removedIds, cursor: next, full: false };
+    } catch {
+      return fullList();
     }
   },
 

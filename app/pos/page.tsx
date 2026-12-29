@@ -90,6 +90,7 @@ import {
   setAdvanceDeliveryDate,
   fetchProducts,
   fetchOrders,
+  fetchOrdersDelta,
   fetchOrderById,
   submitOrder,
   removeOrder,
@@ -995,13 +996,33 @@ export default function POSBilling() {
     };
   };
 
+  // Bills are downloaded once, then only the ones changed since (much less data after every sale).
+  const ordersSyncRef = useRef<{ cursor: string | null; rows: Map<string, Awaited<ReturnType<typeof fetchOrders>>[number]> }>({ cursor: null, rows: new Map() });
+  const loadOrdersSynced = async (): Promise<Awaited<ReturnType<typeof fetchOrders>>> => {
+    const sync = ordersSyncRef.current;
+    try {
+      const d = await fetchOrdersDelta(sync.cursor);
+      if (d.full) sync.rows = new Map(d.orders.map((o) => [o.id, o]));
+      else {
+        for (const id of d.removedIds) sync.rows.delete(id);
+        for (const o of d.orders) sync.rows.set(o.id, o);
+      }
+      sync.cursor = d.cursor;
+    } catch {
+      // Offline or refused: keep showing what is already here.
+    }
+    return Array.from(sync.rows.values()).sort(
+      (x, y) => (Date.parse(y.created_at) || 0) - (Date.parse(x.created_at) || 0) || (y.id > x.id ? 1 : -1),
+    );
+  };
+
   const fetchData = async () => {
     setIsRefreshing(true);
     try {
       const [productsData, ordersData, expensesData, categoriesData, advanceData] = await Promise.all([
         fetchProducts(),
         // One refused or failed list never stops billing. A Sales login gets expense amounts and dates only.
-        fetchOrders().catch(() => [] as Awaited<ReturnType<typeof fetchOrders>>),
+        loadOrdersSynced(),
         fetchExpenses().catch(() => [] as Awaited<ReturnType<typeof fetchExpenses>>),
         fetchCategories(),
         fetchAdvanceOrders().catch(() => [] as Awaited<ReturnType<typeof fetchAdvanceOrders>>),
@@ -1109,6 +1130,7 @@ export default function POSBilling() {
   // Everything on this page is only served to a logged-in person, so load when somebody is in.
   useEffect(() => {
     if (isAuthorized) void fetchData();
+    else ordersSyncRef.current = { cursor: null, rows: new Map() }; // next login starts from a full list
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthorized]);
 
