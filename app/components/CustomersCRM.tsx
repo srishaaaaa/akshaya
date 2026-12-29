@@ -131,7 +131,7 @@ function downloadBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-type Tab = "dashboard" | "products" | "advances" | "credit" | "rates";
+type Tab = "dashboard" | "bills" | "products" | "advances" | "credit" | "rates";
 type Status = "all" | "due" | "advance" | "rates" | "gst" | "inactive" | "new";
 type BillType = "all" | "sale" | "paid" | "credit" | "due" | "creditpaid" | "advance" | "openadvance" | "discount";
 type Tier = "top" | "regular" | "new" | "occasional" | "lapsed" | "none";
@@ -511,7 +511,7 @@ export default function CustomersCRM({
   /** Opens a customer's dashboard: same period as the list, bills filtered to `preset` when given. */
   const openCustomer = (phone: string, preset: BillType = "all") => {
     setSelectedPhone(phone);
-    setTab("dashboard");
+    setTab(preset === "all" ? "dashboard" : "bills");
     setOpenBill(null);
     setBillQuery("");
     setBillType(preset);
@@ -680,7 +680,7 @@ export default function CustomersCRM({
       setCFrom(`${key}-01`);
       setCTo(`${key}-${String(last).padStart(2, "0")}`);
       setBillType("all");
-      setTab("dashboard");
+      setTab("bills");
     };
     const monthActive = (key: string) => cPeriod === "custom" && cFrom === `${key}-01`;
 
@@ -693,7 +693,7 @@ export default function CustomersCRM({
     const showBills = (t: BillType) => {
       setBillType(t);
       setBillLimit(0);
-      setTab("dashboard");
+      setTab("bills");
       scrollToBills();
     };
 
@@ -985,7 +985,8 @@ export default function CustomersCRM({
       );
 
     const tabs: [Tab, string, number | null][] = [
-      ["dashboard", "Dashboard & bills", periodBills.length],
+      ["dashboard", "Dashboard", null],
+      ["bills", "Bills", periodBills.length],
       ["products", "Items bought", productRows.length],
       ["advances", "Advances", pAdvances.length],
       ["credit", "Credit & payments", pCredits.length],
@@ -1253,6 +1254,11 @@ export default function CustomersCRM({
                 </dl>
               </section>
             </div>
+          </>
+        )}
+
+        {tab === "bills" && (
+          <>
             {/* Bills */}
             <section id="crm-bills" className="scroll-mt-4 overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-5">
