@@ -15,7 +15,6 @@ import {
   Phone,
   Receipt,
   Search,
-  Tag,
   Ticket,
   Users,
   Wallet,
@@ -27,6 +26,10 @@ import { getCustomerProfile, saveCustomerBirthday } from "@/app/pos/birthdayActi
 import { getOrderTotals } from "@/lib/orderTotals";
 import { paymentModeLabel } from "@/lib/paymentRows";
 import { buildXlsx, buildXlsxMulti, type XlsxCell } from "@/lib/xlsx";
+import { isGstBill } from "@/lib/analytics";
+import { isDateInPeriod, PERIOD_OPTIONS, type PeriodKey } from "@/lib/period";
+import PeriodFilterBar from "@/app/components/PeriodFilterBar";
+import GstFilter, { type GstFilterValue } from "@/app/components/GstFilter";
 
 const phoneKey = (phone: string) => (phone || "").replace(/\D/g, "").slice(-10);
 const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
@@ -40,8 +43,6 @@ const fmtDateTime = (iso?: string | null) =>
     ? new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
     : "—";
 const daysBetween = (a: string, b: string) => Math.round((new Date(b).getTime() - new Date(a).getTime()) / 86400000);
-const dayStart = (iso: string) => new Date(`${iso}T00:00:00`).toISOString();
-const dayEnd = (iso: string) => new Date(`${iso}T23:59:59.999`).toISOString();
 
 type Line = { name: string; desc: string; kg: number; rate: number; amount: number; productId: string };
 
@@ -58,6 +59,8 @@ type Bill = {
   coupon: string;
   gst: number;
   gstRate: number;
+  /** A bill with GST on it (the GST / Non-GST filters). */
+  gstBill: boolean;
   delivery: number;
   total: number;
   paid: number;
@@ -126,9 +129,71 @@ function downloadBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-type Tab = "overview" | "purchases" | "products" | "advances" | "credit" | "rates";
+type Tab = "dashboard" | "products" | "advances" | "credit" | "rates";
 type Status = "all" | "due" | "advance" | "rates" | "gst" | "inactive" | "new";
-type Period = "all" | "7" | "30" | "90" | "365" | "custom";
+type BillType = "all" | "sale" | "paid" | "credit" | "due" | "creditpaid" | "advance" | "openadvance" | "discount";
+type Tier = "top" | "regular" | "new" | "occasional" | "lapsed" | "none";
+type CustGst = "ALL" | "GST" | "NONGST";
+
+const TIER_META: Record<Tier, { label: string; cls: string; hint: string }> = {
+  top: { label: "Top customer", cls: "bg-amber-100 text-amber-900 border-amber-300", hint: "Among the top 20% by amount billed (2 or more bills)" },
+  regular: { label: "Regular", cls: "bg-[#E6EEFD] text-[#1E3A8A] border-[#BFD0FA]", hint: "5 or more bills and bought in the last 60 days" },
+  new: { label: "New", cls: "bg-emerald-50 text-emerald-800 border-emerald-200", hint: "First bill within the last 30 days" },
+  occasional: { label: "Occasional", cls: "bg-black/[0.04] text-black/70 border-black/10", hint: "A few bills, bought in the last 60 days" },
+  lapsed: { label: "Inactive 60+ days", cls: "bg-rose-50 text-rose-700 border-rose-200", hint: "No bill in the last 60 days" },
+  none: { label: "No bills yet", cls: "bg-black/[0.03] text-black/45 border-black/10", hint: "Only a special rate or profile so far" },
+};
+
+const BILL_TYPES: [BillType, string][] = [
+  ["all", "All bills & advances"],
+  ["sale", "Sales bills"],
+  ["paid", "Paid bills"],
+  ["credit", "Credit bills (all)"],
+  ["due", "Credit due"],
+  ["creditpaid", "Credit settled"],
+  ["advance", "Advance orders (all)"],
+  ["openadvance", "Open advances"],
+  ["discount", "Bills with discount"],
+];
+
+const LIMITS: [number, string][] = [
+  [5, "Last 5 bills"],
+  [10, "Last 10 bills"],
+  [15, "Last 15 bills"],
+  [25, "Last 25 bills"],
+  [50, "Last 50 bills"],
+  [100, "Last 100 bills"],
+  [0, "All bills"],
+];
+
+const saleCount = (c: Customer) => c.bills.filter((b) => b.kind === "bill" && b.status !== "Cancelled").length;
+const isLiveSale = (b: Bill) => b.kind === "bill" && b.status !== "Cancelled";
+const isOpenAdvance = (b: Bill) => b.status === "Advance open" || b.status === "Advance ready";
+const monthKey = (iso: string) => {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+};
+const monthLabel = (key: string) => {
+  const [y, m] = key.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+};
+const periodLabel = (period: PeriodKey, from: string, to: string) => {
+  if (period === "custom") return from || to ? `${from ? fmtDate(from) : "start"} – ${to ? fmtDate(to) : "today"}` : "All time";
+  return (PERIOD_OPTIONS.find(([k]) => k === period)?.[1] as string) || "All time";
+};
+
+function TierBadge({ tier }: { tier: Tier }) {
+  const t = TIER_META[tier];
+  return (
+    <span title={t.hint} className={`inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[9px] font-black uppercase tracking-wider ${t.cls}`}>
+      {t.label}
+    </span>
+  );
+}
+
+function Flag({ children, cls }: { children: React.ReactNode; cls: string }) {
+  return <span className={`inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[9px] font-black uppercase tracking-wider ${cls}`}>{children}</span>;
+}
 
 export default function CustomersCRM({
   channel,
@@ -149,22 +214,31 @@ export default function CustomersCRM({
   onViewInvoice: (invoiceId: string) => void;
   onNewBill: (c: { name: string; phone: string; address: string; partyGst: string }) => void;
 }) {
+  // Customer list
   const [query, setQuery] = useState("");
   const [sortBy, setSortBy] = useState<"recent" | "billed" | "outstanding" | "kg" | "bills" | "name" | "oldest">("recent");
   const [status, setStatus] = useState<Status>("all");
-  const [period, setPeriod] = useState<Period>("all");
+  const [tierFilter, setTierFilter] = useState<"all" | Tier>("all");
+  const [custGst, setCustGst] = useState<CustGst>("ALL");
+  const [period, setPeriod] = useState<PeriodKey>("all");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [productFilter, setProductFilter] = useState("");
   const [minBilled, setMinBilled] = useState("");
+  // One customer
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>("dashboard");
   const [openBill, setOpenBill] = useState<string | null>(null);
   const [billQuery, setBillQuery] = useState("");
+  const [cPeriod, setCPeriod] = useState<PeriodKey>("all");
+  const [cFrom, setCFrom] = useState("");
+  const [cTo, setCTo] = useState("");
+  const [billType, setBillType] = useState<BillType>("all");
+  const [billGst, setBillGst] = useState<GstFilterValue>("ALL");
+  const [billLimit, setBillLimit] = useState<number>(15);
   const [birthday, setBirthday] = useState<string>("");
   const [birthdayDraft, setBirthdayDraft] = useState<string>("");
   const [birthdayMsg, setBirthdayMsg] = useState<string>("");
-
 
   const customers = useMemo<Customer[]>(() => {
     const map = new Map<string, Customer>();
@@ -182,7 +256,7 @@ export default function CustomersCRM({
       if (name && name !== "Guest" && name !== "Counter Customer" && (newest || !c.name)) c.name = name;
       const address = String(raw.customerAddress || raw.customer_address || "").trim();
       if (address && (newest || !c.address)) c.address = address;
-      const gst = String(raw.party_gst_no || "").trim();
+      const gst = String(raw.party_gst_no || raw.customer_gstin || "").trim();
       if (gst && (newest || !c.partyGst)) c.partyGst = gst;
       if (newest) c.lastAt = at;
       if (!c.firstAt || at < c.firstAt) c.firstAt = at;
@@ -203,7 +277,7 @@ export default function CustomersCRM({
     const finalizedAdvances = new Set<string>();
     for (const o of orders) {
       const inv = String(o.invoice_no || o.invoiceNo || o.id || "");
-      // Deposit (DEP-) rows are shown from the advance list below.
+      // Advance receipts are shown from the advance list below.
       if (o.is_advance || /^DEP-/i.test(inv)) continue;
       if (o.reference_number) finalizedAdvances.add(String(o.reference_number));
       const t = getOrderTotals(o);
@@ -223,6 +297,7 @@ export default function CustomersCRM({
         coupon: String(o.coupon_code || o.couponCode || ""),
         gst: t.gstAmount,
         gstRate: t.isGst ? t.gstRate : 0,
+        gstBill: isGstBill(o),
         delivery: t.delivery,
         total: t.grandTotal,
         paid: open ? r2(t.grandTotal - t.balance) : t.grandTotal,
@@ -231,7 +306,7 @@ export default function CustomersCRM({
         status: open ? "Credit due" : credit ? "Credit paid" : "Paid",
         dueDate: String(o.credit_due_date || o.due_date || ""),
         settledAt: String(o.credit_paid_at || ""),
-        notes: String(o.notes || ""),
+        notes: String(o.notes || o.remarks || ""),
         fromAdvance: String(o.reference_number || ""),
       });
     }
@@ -254,6 +329,7 @@ export default function CustomersCRM({
         coupon: "",
         gst: t.gstAmount,
         gstRate: t.isGst ? t.gstRate : 0,
+        gstBill: isGstBill(a),
         delivery: t.delivery,
         total: t.grandTotal,
         paid: deposit,
@@ -281,14 +357,44 @@ export default function CustomersCRM({
   }, [orders, advanceOrders, rates, channel]);
 
   const rateCount = (phone: string) => rates.filter((r) => r.sale_channel === channel && r.phone === phone).length;
-  const openAdvances = (c: Customer) => c.bills.filter((b) => b.kind === "advance" && (b.status === "Advance open" || b.status === "Advance ready")).length;
+  const openAdvances = (c: Customer) => c.bills.filter((b) => b.kind === "advance" && isOpenAdvance(b)).length;
 
-  // Date window for "bought in": quick periods or a custom range.
-  const range = useMemo(() => {
-    if (period === "custom") return { from: fromDate ? dayStart(fromDate) : "", to: toDate ? dayEnd(toDate) : "" };
-    if (period === "all") return { from: "", to: "" };
-    return { from: new Date(Date.now() - Number(period) * 86400000).toISOString(), to: "" };
-  }, [period, fromDate, toDate]);
+  // Customer type: what kind of buyer each person is, from their own bills.
+  const tiers = useMemo(() => {
+    const now = Date.now();
+    const buyers = customers.filter((c) => c.billed > 0).sort((a, b) => b.billed - a.billed);
+    const topN = Math.max(1, Math.ceil(buyers.length * 0.2));
+    const top = new Set(buyers.slice(0, topN).filter((c) => saleCount(c) >= 2).map((c) => c.phone));
+    const m = new Map<string, Tier>();
+    for (const c of customers) {
+      const n = saleCount(c);
+      const sinceLast = c.lastAt ? (now - Date.parse(c.lastAt)) / 86400000 : Infinity;
+      const sinceFirst = c.firstAt ? (now - Date.parse(c.firstAt)) / 86400000 : Infinity;
+      let t: Tier;
+      if (n === 0) t = "none";
+      else if (sinceLast > 60) t = "lapsed";
+      else if (top.has(c.phone)) t = "top";
+      else if (sinceFirst <= 30) t = "new";
+      else if (n >= 5) t = "regular";
+      else t = "occasional";
+      m.set(c.phone, t);
+    }
+    return m;
+  }, [customers]);
+  const tierOf = (c: Customer): Tier => tiers.get(c.phone) || "none";
+
+  // Figures inside the chosen period (all time when no period is picked).
+  const inListPeriod = (b: Bill) => period === "all" || isDateInPeriod(b.date, period, fromDate, toDate);
+  const statsOf = (c: Customer) => {
+    const bills = c.bills.filter((b) => isLiveSale(b) && inListPeriod(b));
+    return {
+      bills: bills.length,
+      billed: bills.reduce((n, b) => n + b.total, 0),
+      kg: bills.reduce((n, b) => n + b.kg, 0),
+      gstBills: bills.filter((b) => b.gstBill).length,
+      nonGstBills: bills.filter((b) => !b.gstBill).length,
+    };
+  };
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -302,14 +408,14 @@ export default function CustomersCRM({
       if (status === "gst" && !c.partyGst) return false;
       if (status === "inactive" && (!c.lastAt || now - new Date(c.lastAt).getTime() < 30 * 86400000)) return false;
       if (status === "new" && (!c.firstAt || now - new Date(c.firstAt).getTime() > 30 * 86400000)) return false;
-      if (min > 0 && c.billed < min) return false;
-      if (range.from || range.to || productFilter) {
+      if (tierFilter !== "all" && tierOf(c) !== tierFilter) return false;
+      const st = statsOf(c);
+      if (min > 0 && st.billed < min) return false;
+      if (custGst === "GST" && st.gstBills === 0) return false;
+      if (custGst === "NONGST" && st.nonGstBills === 0) return false;
+      if (period !== "all" || productFilter) {
         const hit = c.bills.some(
-          (b) =>
-            b.status !== "Cancelled" &&
-            (!range.from || b.date >= range.from) &&
-            (!range.to || b.date <= range.to) &&
-            (!productFilter || b.lines.some((l) => l.productId === productFilter)),
+          (b) => b.status !== "Cancelled" && inListPeriod(b) && (!productFilter || b.lines.some((l) => l.productId === productFilter)),
         );
         if (!hit) return false;
       }
@@ -322,22 +428,24 @@ export default function CustomersCRM({
         c.bills.some((b) => b.invoice.toLowerCase().includes(q))
       );
     });
-    const sorted = [...filtered];
-    if (sortBy === "billed") sorted.sort((a, b) => b.billed - a.billed);
-    else if (sortBy === "outstanding") sorted.sort((a, b) => b.outstanding - a.outstanding);
-    else if (sortBy === "kg") sorted.sort((a, b) => b.kg - a.kg);
-    else if (sortBy === "bills") sorted.sort((a, b) => b.bills.length - a.bills.length);
-    else if (sortBy === "name") sorted.sort((a, b) => (a.name || a.phone).localeCompare(b.name || b.phone));
-    else if (sortBy === "oldest") sorted.sort((a, b) => (a.lastAt > b.lastAt ? 1 : -1));
-    else sorted.sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1));
-    return sorted;
+    const withStats = filtered.map((c) => ({ c, st: statsOf(c) }));
+    if (sortBy === "billed") withStats.sort((a, b) => b.st.billed - a.st.billed);
+    else if (sortBy === "outstanding") withStats.sort((a, b) => b.c.outstanding - a.c.outstanding);
+    else if (sortBy === "kg") withStats.sort((a, b) => b.st.kg - a.st.kg);
+    else if (sortBy === "bills") withStats.sort((a, b) => b.st.bills - a.st.bills);
+    else if (sortBy === "name") withStats.sort((a, b) => (a.c.name || a.c.phone).localeCompare(b.c.name || b.c.phone));
+    else if (sortBy === "oldest") withStats.sort((a, b) => (a.c.lastAt > b.c.lastAt ? 1 : -1));
+    else withStats.sort((a, b) => (a.c.lastAt < b.c.lastAt ? 1 : -1));
+    return withStats;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customers, query, sortBy, status, range, productFilter, minBilled, rates]);
+  }, [customers, query, sortBy, status, tierFilter, custGst, period, fromDate, toDate, productFilter, minBilled, rates, tiers]);
 
-  const filtersOn = Boolean(query || status !== "all" || period !== "all" || productFilter || minBilled);
+  const filtersOn = Boolean(query || status !== "all" || tierFilter !== "all" || custGst !== "ALL" || period !== "all" || productFilter || minBilled);
   const clearFilters = () => {
     setQuery("");
     setStatus("all");
+    setTierFilter("all");
+    setCustGst("ALL");
     setPeriod("all");
     setFromDate("");
     setToDate("");
@@ -359,13 +467,21 @@ export default function CustomersCRM({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customers, rates]);
 
+  const tierCounts = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const c of customers) m[tierOf(c)] = (m[tierOf(c)] || 0) + 1;
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customers, tiers]);
+
   const totals = useMemo(
     () => ({
       count: list.length,
-      billed: list.reduce((n, c) => n + c.billed, 0),
-      outstanding: list.reduce((n, c) => n + c.outstanding, 0),
-      advanceHeld: list.reduce((n, c) => n + c.advanceHeld, 0),
-      kg: list.reduce((n, c) => n + c.kg, 0),
+      bills: list.reduce((n, x) => n + x.st.bills, 0),
+      billed: list.reduce((n, x) => n + x.st.billed, 0),
+      outstanding: list.reduce((n, x) => n + x.c.outstanding, 0),
+      advanceHeld: list.reduce((n, x) => n + x.c.advanceHeld, 0),
+      kg: list.reduce((n, x) => n + x.st.kg, 0),
     }),
     [list],
   );
@@ -390,36 +506,62 @@ export default function CustomersCRM({
     };
   }, [selectedPhone]);
 
-  const openCustomer = (phone: string) => {
+  /** Opens a customer's dashboard: same period as the list, bills filtered to `preset` when given. */
+  const openCustomer = (phone: string, preset: BillType = "all") => {
     setSelectedPhone(phone);
-    setTab("overview");
+    setTab("dashboard");
     setOpenBill(null);
     setBillQuery("");
+    setBillType(preset);
+    setBillGst(custGst);
+    setBillLimit(15);
+    setCPeriod(period);
+    setCFrom(fromDate);
+    setCTo(toDate);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const tile = (Icon: React.ElementType, title: string, value: string, tone = "") => (
-    <div className="rounded-xl border border-black/10 bg-white p-4 shadow-sm">
-      <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-black/55">
-        <Icon className="h-3.5 w-3.5 text-shop" />
-        {title}
-      </div>
-      <div className={`mt-1 text-lg font-black tabular-nums ${tone || "text-black"}`}>{value}</div>
-    </div>
-  );
+  const tile = (Icon: React.ElementType, title: string, value: string, tone = "", onClick?: () => void, active = false, sub?: string) => {
+    const body = (
+      <>
+        <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-black/55">
+          <Icon className="h-3.5 w-3.5 text-shop" />
+          {title}
+        </div>
+        <div className={`mt-1 text-lg font-black tabular-nums ${tone || "text-black"}`}>{value}</div>
+        {sub && <div className="mt-0.5 text-[10px] font-semibold text-black/45">{sub}</div>}
+      </>
+    );
+    const base = "rounded-xl border bg-white p-4 shadow-sm text-left";
+    return onClick ? (
+      <button
+        type="button"
+        onClick={onClick}
+        title="Show these bills"
+        className={`${base} cursor-pointer transition-colors hover:border-[#2F6FED] hover:bg-[#F7F9FE] ${active ? "border-[#002A9A] ring-2 ring-[#002A9A]/15" : "border-black/10"}`}
+      >
+        {body}
+      </button>
+    ) : (
+      <div className={`${base} border-black/10`}>{body}</div>
+    );
+  };
 
   const control =
     "rounded-xl border border-black/10 bg-white px-3 py-2.5 text-xs font-bold outline-none focus:border-[#2F6FED]";
+  const fieldLabel = "mb-1.5 block whitespace-nowrap text-[9px] font-black uppercase tracking-wider text-black";
 
   const exportAll = () => {
-    const rows: XlsxCell[][] = list.map((c, i) => [
+    const rows: XlsxCell[][] = list.map(({ c, st }, i) => [
       i + 1,
       c.name || "",
       `+91 ${c.phone}`,
+      TIER_META[tierOf(c)].label,
       c.address,
       c.partyGst,
-      c.bills.filter((b) => b.kind === "bill" && b.status !== "Cancelled").length,
-      r3(c.kg),
-      r2(c.billed),
+      st.bills,
+      r3(st.kg),
+      r2(st.billed),
       r2(c.paid),
       r2(c.outstanding),
       openAdvances(c),
@@ -428,34 +570,67 @@ export default function CustomersCRM({
       fmtDate(c.firstAt),
       fmtDate(c.lastAt),
     ]);
+    const pl = period === "all" ? "" : ` (${periodLabel(period, fromDate, toDate)})`;
     downloadBlob(
       buildXlsx({
         sheetName: "Customers",
-        headers: ["#", "Name", "Mobile", "Address", "Party GST No.", "Bills", "Kg Bought", "Total Billed (₹)", "Paid (₹)", "Outstanding (₹)", "Open Advances", "Advance Held (₹)", "Special Rates", "Customer Since", "Last Bill"],
+        headers: ["#", "Name", "Mobile", "Customer Type", "Address", "Party GST No.", `Bills${pl}`, `Kg Bought${pl}`, `Billed (₹)${pl}`, "Paid (₹)", "Outstanding (₹)", "Open Advances", "Advance Held (₹)", "Special Rates", "Customer Since", "Last Bill"],
         rows,
-        widths: [5, 24, 16, 30, 18, 7, 11, 15, 13, 15, 13, 15, 12, 14, 14],
+        widths: [5, 24, 16, 16, 30, 18, 9, 12, 15, 13, 15, 13, 15, 12, 14, 14],
       }),
       `akshaya-customers.xlsx`,
     );
   };
 
   if (selected) {
+    const tier = tierOf(selected);
     const bq = billQuery.trim().toLowerCase();
-    const matchBill = (b: Bill) =>
+    const matchSearch = (b: Bill) =>
       !bq || b.invoice.toLowerCase().includes(bq) || b.lines.some((l) => l.name.toLowerCase().includes(bq)) || b.mode.toLowerCase().includes(bq);
-    const sales = selected.bills.filter((b) => b.kind === "bill");
-    const liveSales = sales.filter((b) => b.status !== "Cancelled");
-    const advances = selected.bills.filter((b) => b.kind === "advance");
-    const credits = sales.filter((b) => b.status === "Credit due" || b.status === "Credit paid");
+    const inCPeriod = (b: Bill) => cPeriod === "all" || isDateInPeriod(b.date, cPeriod, cFrom, cTo);
+    const matchGst = (b: Bill) => billGst === "ALL" || b.gstBill === (billGst === "GST");
+    const matchType = (b: Bill, t: BillType = billType) => {
+      switch (t) {
+        case "sale": return b.kind === "bill";
+        case "paid": return b.kind === "bill" && (b.status === "Paid" || b.status === "Credit paid");
+        case "credit": return b.status === "Credit due" || b.status === "Credit paid";
+        case "due": return b.status === "Credit due";
+        case "creditpaid": return b.status === "Credit paid";
+        case "advance": return b.kind === "advance";
+        case "openadvance": return isOpenAdvance(b);
+        case "discount": return b.discount > 0;
+        default: return true;
+      }
+    };
+
+    const periodBills = selected.bills.filter(inCPeriod);
+    const liveSales = selected.bills.filter(isLiveSale);
+    const pSales = periodBills.filter(isLiveSale);
+    const pAdvances = periodBills.filter((b) => b.kind === "advance");
+    const pCredits = periodBills.filter((b) => b.status === "Credit due" || b.status === "Credit paid");
     const myRates = rates.filter((r) => r.sale_channel === channel && r.phone === selected.phone);
-    const avgBill = liveSales.length ? selected.billed / liveSales.length : 0;
+    const sum = (bs: Bill[], f: (b: Bill) => number) => bs.reduce((n, b) => n + f(b), 0);
+    const p = {
+      bills: pSales.length,
+      billed: sum(pSales, (b) => b.total),
+      paid: sum(pSales, (b) => b.paid),
+      outstanding: sum(pSales, (b) => b.balance),
+      advanceHeld: sum(pAdvances.filter(isOpenAdvance), (b) => b.paid),
+      openAdvances: pAdvances.filter(isOpenAdvance).length,
+      kg: sum(pSales, (b) => b.kg),
+      saved: sum(pSales, (b) => b.discount),
+      gstBills: pSales.filter((b) => b.gstBill).length,
+      creditDue: pSales.filter((b) => b.status === "Credit due").length,
+    };
+    const avgBill = p.bills ? p.billed / p.bills : 0;
     const dates = liveSales.map((b) => b.date).filter(Boolean).sort();
     const avgGap = dates.length > 1 ? Math.round(daysBetween(dates[0], dates[dates.length - 1]) / (dates.length - 1)) : 0;
     const sinceLast = selected.lastAt ? daysBetween(selected.lastAt, new Date().toISOString()) : 0;
+    const pl = periodLabel(cPeriod, cFrom, cTo);
 
-    // Product-wise totals from every sale.
+    // Product-wise totals from the sales in the period.
     const productMap = new Map<string, { name: string; kg: number; amount: number; bills: number; last: string; lastRate: number }>();
-    for (const b of liveSales) {
+    for (const b of pSales) {
       for (const l of b.lines) {
         const key = l.productId || l.name.toLowerCase();
         const e = productMap.get(key) || { name: l.name, kg: 0, amount: 0, bills: 0, last: "", lastRate: 0 };
@@ -471,9 +646,9 @@ export default function CustomersCRM({
     }
     const productRows = [...productMap.values()].sort((a, b) => b.amount - a.amount);
 
-    // Payment modes across sales and advance deposits.
+    // Payment modes across sales and advance deposits in the period.
     const modeMap = new Map<string, { count: number; amount: number }>();
-    for (const b of selected.bills) {
+    for (const b of periodBills) {
       if (b.status === "Cancelled" || b.paid <= 0) continue;
       const m = (b.mode || "CASH").toUpperCase();
       const e = modeMap.get(m) || { count: 0, amount: 0 };
@@ -481,14 +656,52 @@ export default function CustomersCRM({
       e.amount += b.paid;
       modeMap.set(m, e);
     }
-    const coupons = liveSales.filter((b) => b.coupon);
+    const coupons = pSales.filter((b) => b.coupon);
+
+    // Month by month (all time, newest first): press a month to see its bills.
+    const months = new Map<string, { bills: number; kg: number; amount: number }>();
+    for (const b of liveSales) {
+      const k = monthKey(b.date);
+      if (!k) continue;
+      const e = months.get(k) || { bills: 0, kg: 0, amount: 0 };
+      e.bills += 1;
+      e.kg += b.kg;
+      e.amount += b.total;
+      months.set(k, e);
+    }
+    const monthRows = [...months.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 12);
+    const monthMax = Math.max(1, ...monthRows.map(([, m]) => m.amount));
+    const showMonth = (key: string) => {
+      const [y, m] = key.split("-").map(Number);
+      const last = new Date(y, m, 0).getDate();
+      setCPeriod("custom");
+      setCFrom(`${key}-01`);
+      setCTo(`${key}-${String(last).padStart(2, "0")}`);
+      setBillType("all");
+      setTab("dashboard");
+    };
+    const monthActive = (key: string) => cPeriod === "custom" && cFrom === `${key}-01`;
+
+    // The bills under the dashboard: period, type, GST, search, then "last N".
+    const filteredBills = periodBills.filter((b) => matchType(b) && matchGst(b) && matchSearch(b));
+    const shownBills = billLimit > 0 ? filteredBills.slice(0, billLimit) : filteredBills;
+    const shownTotal = sum(shownBills.filter((b) => b.status !== "Cancelled"), (b) => b.total);
+    const shownKg = sum(shownBills.filter((b) => b.status !== "Cancelled"), (b) => b.kg);
+    const scrollToBills = () => setTimeout(() => document.getElementById("crm-bills")?.scrollIntoView({ behavior: "smooth", block: "start" }), 30);
+    const showBills = (t: BillType) => {
+      setBillType(t);
+      setBillLimit(0);
+      setTab("dashboard");
+      scrollToBills();
+    };
 
     const exportStatement = () => {
-      const billRows: XlsxCell[][] = selected.bills.map((b, i) => [
+      const billRows: XlsxCell[][] = filteredBills.map((b, i) => [
         i + 1,
         b.invoice,
         fmtDateTime(b.date),
         b.kind === "advance" ? "Advance" : "Sale",
+        b.gstBill ? "GST" : "Non-GST",
         b.lines.map((l) => `${l.name} ${r3(l.kg)}kg @ ₹${r2(l.rate)}`).join("; "),
         r3(b.kg),
         r2(b.subtotal),
@@ -504,7 +717,7 @@ export default function CustomersCRM({
         b.dueDate ? fmtDate(b.dueDate) : "",
       ]);
       const lineRows: XlsxCell[][] = [];
-      for (const b of selected.bills) {
+      for (const b of filteredBills) {
         for (const l of b.lines) lineRows.push([b.invoice, fmtDate(b.date), b.status, l.name, l.desc, r3(l.kg), r2(l.rate), r2(l.amount)]);
       }
       downloadBlob(
@@ -515,26 +728,28 @@ export default function CustomersCRM({
             rows: [
               ["Customer", selected.name || "Unnamed customer"],
               ["Mobile", `+91 ${selected.phone}`],
+              ["Customer type", TIER_META[tier].label],
               ["Address", selected.address],
               ["Party GST No.", selected.partyGst],
               ["Anniversary", birthday ? fmtDate(birthday) : ""],
               ["Customer since", fmtDate(selected.firstAt)],
               ["Last bill", fmtDate(selected.lastAt)],
-              ["Bills", liveSales.length],
-              ["Kg bought", r3(selected.kg)],
-              ["Total billed (₹)", r2(selected.billed)],
-              ["Paid (₹)", r2(selected.paid)],
-              ["Outstanding (₹)", r2(selected.outstanding)],
-              ["Advance held (₹)", r2(selected.advanceHeld)],
-              ["Discounts given (₹)", r2(selected.saved)],
+              ["Period", pl],
+              ["Bills", p.bills],
+              ["Kg bought", r3(p.kg)],
+              ["Total billed (₹)", r2(p.billed)],
+              ["Paid (₹)", r2(p.paid)],
+              ["Outstanding (₹)", r2(p.outstanding)],
+              ["Advance held (₹)", r2(p.advanceHeld)],
+              ["Discounts given (₹)", r2(p.saved)],
             ],
             widths: [22, 40],
           },
           {
             sheetName: "Bills",
-            headers: ["#", "Bill No.", "Date", "Type", "Items", "Kg", "Subtotal (₹)", "Discount (₹)", "Coupon", "GST (₹)", "Delivery (₹)", "Total (₹)", "Paid (₹)", "Balance (₹)", "Payment", "Status", "Due / Delivery"],
+            headers: ["#", "Bill No.", "Date", "Type", "GST", "Items", "Kg", "Subtotal (₹)", "Discount (₹)", "Coupon", "GST (₹)", "Delivery (₹)", "Total (₹)", "Paid (₹)", "Balance (₹)", "Payment", "Status", "Due / Delivery"],
             rows: billRows,
-            widths: [5, 16, 18, 9, 50, 9, 12, 12, 12, 10, 11, 12, 12, 12, 16, 14, 14],
+            widths: [5, 16, 18, 9, 9, 50, 9, 12, 12, 12, 10, 11, 12, 12, 12, 16, 14, 14],
           },
           {
             sheetName: "Items",
@@ -545,7 +760,7 @@ export default function CustomersCRM({
           {
             sheetName: "Products",
             headers: ["Product", "Kg Bought", "Amount (₹)", "Times Bought", "Last Rate / Kg (₹)", "Last Bought"],
-            rows: productRows.map((p) => [p.name, r3(p.kg), r2(p.amount), p.bills, r2(p.lastRate), fmtDate(p.last)]),
+            rows: productRows.map((x) => [x.name, r3(x.kg), r2(x.amount), x.bills, r2(x.lastRate), fmtDate(x.last)]),
             widths: [30, 12, 14, 13, 16, 14],
           },
         ]),
@@ -564,22 +779,24 @@ export default function CustomersCRM({
       }
     };
 
-    const billSearch = (
-      <div className="relative mx-5 mb-3 max-w-sm">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-black/40" />
-        <input
-          className="w-full rounded-lg border border-black/10 bg-white py-2 pl-8 pr-3 text-xs font-semibold outline-none focus:border-[#2F6FED]"
-          placeholder="Search bill no., product or payment"
-          value={billQuery}
-          onChange={(e) => setBillQuery(e.target.value)}
-        />
-      </div>
+    const searchBox = (
+      <label className="block">
+        <span className={fieldLabel}>Search bills</span>
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-black/40" />
+          <input
+            className="w-full rounded-xl border border-black/10 bg-white py-2.5 pl-8 pr-3 text-xs font-semibold outline-none focus:border-[#2F6FED]"
+            placeholder="Bill no., product or payment"
+            value={billQuery}
+            onChange={(e) => setBillQuery(e.target.value)}
+          />
+        </div>
+      </label>
     );
 
-    const billTable = (all: Bill[], empty: string) => {
-      const bills = all.filter(matchBill);
-      return bills.length === 0 ? (
-        <p className="px-5 pb-5 text-xs font-semibold text-black/50">{all.length ? "No bills match your search." : empty}</p>
+    const billTable = (bills: Bill[], empty: string) =>
+      bills.length === 0 ? (
+        <p className="px-5 py-8 text-center text-xs font-semibold text-black/50">{empty}</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -606,8 +823,19 @@ export default function CustomersCRM({
                   <React.Fragment key={key}>
                     <tr className="cursor-pointer hover:bg-[#F7F9FE]" onClick={() => setOpenBill(open ? null : key)}>
                       <td className="px-3 py-2 text-black/40">{open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}</td>
-                      <td className="px-2 py-2 font-mono font-bold">{b.invoice}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{fmtDate(b.date)}</td>
+                      <td className="px-2 py-2">
+                        <span className="block font-mono font-bold whitespace-nowrap">{b.invoice}</span>
+                        <span className="mt-0.5 flex flex-wrap gap-1">
+                          <Flag cls={b.kind === "advance" ? "bg-amber-50 text-amber-800" : "bg-[#E6EEFD] text-[#1E3A8A]"}>{b.kind === "advance" ? "Advance" : "Sale"}</Flag>
+                          <Flag cls={b.gstBill ? "bg-violet-50 text-violet-800" : "bg-black/[0.04] text-black/55"}>{b.gstBill ? "GST" : "Non-GST"}</Flag>
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {fmtDate(b.date)}
+                        <span className="block text-[10px] text-black/45">
+                          {b.date ? new Date(b.date).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : ""}
+                        </span>
+                      </td>
                       <td className="px-3 py-2 max-w-[220px] truncate text-black/70">{b.lines.map((l) => l.name).join(", ") || "—"}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{r3(b.kg).toLocaleString("en-IN", { maximumFractionDigits: 3 })}</td>
                       <td className="px-3 py-2 text-right font-bold tabular-nums">{inr(b.total)}</td>
@@ -696,14 +924,12 @@ export default function CustomersCRM({
           </table>
         </div>
       );
-    };
 
     const tabs: [Tab, string, number | null][] = [
-      ["overview", "Overview", null],
-      ["purchases", "Purchase history", liveSales.length],
+      ["dashboard", "Dashboard & bills", periodBills.length],
       ["products", "Products bought", productRows.length],
-      ["advances", "Advances", advances.length],
-      ["credit", "Credit & payments", credits.length],
+      ["advances", "Advances", pAdvances.length],
+      ["credit", "Credit & payments", pCredits.length],
       ["rates", "Special rates", myRates.length],
     ];
 
@@ -722,9 +948,11 @@ export default function CustomersCRM({
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-xl font-black text-black truncate">{selected.name || "Unnamed customer"}</h3>
-              {selected.outstanding > 0 && (
-                <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[10px] font-black uppercase text-rose-700">Credit due</span>
-              )}
+              <TierBadge tier={tier} />
+              {selected.outstanding > 0 && <Flag cls="bg-rose-50 text-rose-700">Credit due {inr(selected.outstanding)}</Flag>}
+              {openAdvances(selected) > 0 && <Flag cls="bg-amber-50 text-amber-800">{openAdvances(selected)} open advance</Flag>}
+              {myRates.length > 0 && <Flag cls="bg-sky-50 text-sky-800">{myRates.length} special rate{myRates.length === 1 ? "" : "s"}</Flag>}
+              {selected.partyGst && <Flag cls="bg-violet-50 text-violet-800">GST no.</Flag>}
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-black/60">
               <span className="flex items-center gap-1">
@@ -733,6 +961,7 @@ export default function CustomersCRM({
               {selected.partyGst && <span>Party GST No.: {selected.partyGst}</span>}
               {selected.firstAt && <span>Customer since {fmtDate(selected.firstAt)}</span>}
               {selected.lastAt && <span>Last bill {fmtDate(selected.lastAt)}{sinceLast > 0 ? ` (${sinceLast} days ago)` : " (today)"}</span>}
+              <span>All time: {saleCount(selected)} bills · {inr(selected.billed)} · {kgText(selected.kg)}</span>
             </div>
             {selected.address && (
               <p className="flex items-start gap-1 text-xs text-black/60">
@@ -777,6 +1006,7 @@ export default function CustomersCRM({
             <button
               type="button"
               onClick={exportStatement}
+              title="Excel statement of the bills shown (period and filters)"
               className="flex items-center gap-1.5 rounded-lg border border-black/10 px-3 py-2 text-[11px] font-black uppercase tracking-wider text-black hover:bg-black/5 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" /> Statement
@@ -791,16 +1021,33 @@ export default function CustomersCRM({
           </div>
         </div>
 
-        {/* Key figures */}
+        {/* Period: today / this week / this month / this year / dates */}
+        <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
+          <p className="text-xs font-bold text-black/60">
+            Showing <span className="text-[#002A9A]">{pl}</span> · tap a figure to see those bills
+          </p>
+          <PeriodFilterBar
+            period={cPeriod}
+            from={cFrom}
+            to={cTo}
+            onChange={(pk, f, t) => {
+              setCPeriod(pk);
+              setCFrom(f);
+              setCTo(t);
+            }}
+          />
+        </div>
+
+        {/* Key figures (press one to see its bills) */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {tile(Receipt, "Bills", String(liveSales.length))}
-          {tile(IndianRupee, "Total billed", inr(selected.billed))}
-          {tile(Wallet, "Paid", inr(selected.paid), "text-emerald-700")}
-          {tile(Wallet, "Outstanding", inr(selected.outstanding), selected.outstanding > 0 ? "text-rose-700" : "")}
-          {tile(CalendarClock, "Advance held", inr(selected.advanceHeld), selected.advanceHeld > 0 ? "text-amber-700" : "")}
-          {tile(Package, "Kg bought", kgText(selected.kg))}
+          {tile(Receipt, "Bills", String(p.bills), "", () => showBills("sale"), billType === "sale", p.gstBills ? `${p.gstBills} GST · ${p.bills - p.gstBills} non-GST` : undefined)}
+          {tile(IndianRupee, "Total billed", inr(p.billed), "", () => showBills("all"), billType === "all")}
+          {tile(Wallet, "Paid", inr(p.paid), "text-emerald-700", () => showBills("paid"), billType === "paid")}
+          {tile(Wallet, "Outstanding", inr(p.outstanding), p.outstanding > 0 ? "text-rose-700" : "", () => showBills("due"), billType === "due", p.creditDue ? `${p.creditDue} unpaid credit bill${p.creditDue === 1 ? "" : "s"}` : undefined)}
+          {tile(CalendarClock, "Advance held", inr(p.advanceHeld), p.advanceHeld > 0 ? "text-amber-700" : "", () => showBills("openadvance"), billType === "openadvance", p.openAdvances ? `${p.openAdvances} open` : undefined)}
+          {tile(Package, "Kg bought", kgText(p.kg), "", () => showBills("sale"))}
           {tile(IndianRupee, "Average bill", inr(avgBill))}
-          {tile(Ticket, "Discounts given", inr(selected.saved))}
+          {tile(Ticket, "Discounts given", inr(p.saved), "", () => showBills("discount"), billType === "discount")}
         </div>
 
         {/* Tabs */}
@@ -820,69 +1067,133 @@ export default function CustomersCRM({
           ))}
         </div>
 
-        {tab === "overview" && (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-              <h4 className="mb-3 text-sm font-black text-black">Buying pattern</h4>
-              <dl className="space-y-2 text-xs">
-                {[
-                  ["First bill", fmtDate(selected.firstAt)],
-                  ["Last bill", fmtDate(selected.lastAt)],
-                  ["Buys every", avgGap > 0 ? `${avgGap} days on average` : "—"],
-                  ["Average bill", inr(avgBill)],
-                  ["Average kg per bill", liveSales.length ? kgText(selected.kg / liveSales.length) : "—"],
-                  ["Most bought", productRows[0] ? `${productRows[0].name} (${kgText(productRows[0].kg)})` : "—"],
-                  ["Open advances", String(advances.filter((b) => b.status === "Advance open" || b.status === "Advance ready").length)],
-                  ["Unpaid credit bills", String(credits.filter((b) => b.status === "Credit due").length)],
-                  ["Coupons used", coupons.length ? coupons.map((b) => b.coupon).join(", ") : "—"],
-                ].map(([k, v]) => (
-                  <div key={k} className="flex justify-between gap-3 border-b border-black/5 pb-1.5">
-                    <dt className="font-semibold text-black/55">{k}</dt>
-                    <dd className="text-right font-bold text-black">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-            <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-              <h4 className="mb-3 text-sm font-black text-black">Recent bills</h4>
-              {selected.bills.length === 0 ? (
-                <p className="text-xs font-semibold text-black/50">No bills yet.</p>
-              ) : (
-                <ul className="divide-y divide-black/5 text-xs">
-                  {selected.bills.slice(0, 6).map((b) => (
-                    <li key={`${b.kind}-${b.id}`} className="flex items-center justify-between gap-3 py-2">
-                      <div className="min-w-0">
-                        <div className="font-mono font-bold">{b.invoice}</div>
-                        <div className="truncate text-[11px] text-black/50">
-                          {fmtDate(b.date)} · {b.lines.map((l) => `${l.name} ${r3(l.kg)} kg`).join(", ")}
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="font-bold tabular-nums">{inr(b.total)}</div>
-                        <span className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase ${STATUS_STYLE[b.status]}`}>{b.status}</span>
-                      </div>
-                    </li>
+        {tab === "dashboard" && (
+          <>
+            <div className="grid gap-4 lg:grid-cols-2">
+              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
+                <h4 className="mb-3 text-sm font-black text-black">Buying pattern</h4>
+                <dl className="space-y-2 text-xs">
+                  {[
+                    ["Customer type", TIER_META[tier].label],
+                    ["First bill", fmtDate(selected.firstAt)],
+                    ["Last bill", fmtDate(selected.lastAt)],
+                    ["Buys every", avgGap > 0 ? `${avgGap} days on average` : "—"],
+                    [`Average bill (${pl})`, inr(avgBill)],
+                    [`Average kg per bill (${pl})`, p.bills ? kgText(p.kg / p.bills) : "—"],
+                    [`Most bought (${pl})`, productRows[0] ? `${productRows[0].name} (${kgText(productRows[0].kg)})` : "—"],
+                    ["GST / non-GST bills", `${p.gstBills} / ${p.bills - p.gstBills}`],
+                    ["Open advances", String(openAdvances(selected))],
+                    ["Unpaid credit bills", String(selected.bills.filter((b) => b.status === "Credit due").length)],
+                    ["Coupons used", coupons.length ? coupons.map((b) => b.coupon).join(", ") : "—"],
+                  ].map(([k, v]) => (
+                    <div key={k} className="flex justify-between gap-3 border-b border-black/5 pb-1.5">
+                      <dt className="font-semibold text-black/55">{k}</dt>
+                      <dd className="text-right font-bold text-black">{v}</dd>
+                    </div>
                   ))}
-                </ul>
-              )}
-            </section>
-          </div>
-        )}
+                </dl>
+              </section>
+              <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
+                <h4 className="mb-1 text-sm font-black text-black">Month by month</h4>
+                <p className="mb-3 text-[11px] text-black/50">Press a month to see its bills.</p>
+                {monthRows.length === 0 ? (
+                  <p className="text-xs font-semibold text-black/50">No bills yet.</p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {monthRows.map(([key, m]) => (
+                      <li key={key}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            showMonth(key);
+                            scrollToBills();
+                          }}
+                          className={`group w-full rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${monthActive(key) ? "bg-[#E6EEFD]" : "hover:bg-black/[0.03]"}`}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="w-20 shrink-0 font-bold">{monthLabel(key)}</span>
+                            <span className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-black/5">
+                              <span className="absolute inset-y-0 left-0 rounded-full bg-[#2F6FED]" style={{ width: `${Math.max(3, (m.amount / monthMax) * 100)}%` }} />
+                            </span>
+                            <span className="w-24 shrink-0 text-right font-black tabular-nums">{inr(m.amount)}</span>
+                          </div>
+                          <div className="mt-0.5 pl-20 text-[10px] font-semibold text-black/45">
+                            {m.bills} bill{m.bills === 1 ? "" : "s"} · {kgText(m.kg)}
+                          </div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
 
-        {tab === "purchases" && (
-          <section className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
-            <h4 className="px-5 pt-5 pb-1 text-sm font-black text-black">Purchase history</h4>
-            <p className="px-5 pb-3 text-[11px] text-black/50">Tap a bill to see every item, weight, rate, discount, GST and payment.</p>
-            {billSearch}
-            {billTable(sales, "No bills yet.")}
-          </section>
+            {/* Bills */}
+            <section id="crm-bills" className="scroll-mt-4 rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
+              <div className="flex flex-wrap items-end justify-between gap-2 px-5 pt-5">
+                <div>
+                  <h4 className="text-sm font-black text-black">Bills</h4>
+                  <p className="text-[11px] text-black/50">Tap a bill to see every item, weight, rate, discount, GST and payment. The eye opens the printable bill.</p>
+                </div>
+                {(billType !== "all" || billGst !== "ALL" || billQuery || cPeriod !== "all" || billLimit !== 15) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillType("all");
+                      setBillGst("ALL");
+                      setBillQuery("");
+                      setBillLimit(15);
+                      setCPeriod("all");
+                      setCFrom("");
+                      setCTo("");
+                    }}
+                    className="flex items-center gap-1 rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-wider text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" /> Reset
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-3 px-5 py-4 lg:grid-cols-4">
+                <label className="block">
+                  <span className={fieldLabel}>Show</span>
+                  <select className={`${control} w-full cursor-pointer`} value={billLimit} onChange={(e) => setBillLimit(Number(e.target.value))}>
+                    {LIMITS.map(([n, text]) => (
+                      <option key={n} value={n}>{text}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className={fieldLabel}>Bill type</span>
+                  <select className={`${control} w-full cursor-pointer`} value={billType} onChange={(e) => setBillType(e.target.value as BillType)}>
+                    {BILL_TYPES.map(([key, text]) => (
+                      <option key={key} value={key}>
+                        {text} ({periodBills.filter((b) => matchType(b, key)).length})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <GstFilter value={billGst} onChange={setBillGst} />
+                <div className="max-lg:col-span-2">{searchBox}</div>
+              </div>
+              <p className="border-t border-black/5 bg-[#F7F9FE] px-5 py-2 text-[11px] font-bold text-black/60">
+                Showing {shownBills.length} of {filteredBills.length} bill{filteredBills.length === 1 ? "" : "s"} · {pl} · {inr(shownTotal)} · {kgText(shownKg)}
+                {billLimit > 0 && filteredBills.length > billLimit && (
+                  <button type="button" onClick={() => setBillLimit(0)} className="ml-2 font-black text-[#1D4ED8] hover:underline cursor-pointer">
+                    Show all {filteredBills.length}
+                  </button>
+                )}
+              </p>
+              {billTable(shownBills, periodBills.length ? "No bills match these filters." : `No bills in ${pl.toLowerCase()}.`)}
+            </section>
+          </>
         )}
 
         {tab === "products" && (
           <section className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
-            <h4 className="px-5 pt-5 pb-3 text-sm font-black text-black">Products bought</h4>
+            <h4 className="px-5 pt-5 pb-1 text-sm font-black text-black">Products bought</h4>
+            <p className="px-5 pb-3 text-[11px] text-black/50">{pl}</p>
             {productRows.length === 0 ? (
-              <p className="px-5 pb-5 text-xs font-semibold text-black/50">Nothing bought yet.</p>
+              <p className="px-5 pb-5 text-xs font-semibold text-black/50">Nothing bought in this period.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
@@ -898,15 +1209,15 @@ export default function CustomersCRM({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/5">
-                    {productRows.map((p) => (
-                      <tr key={p.name}>
-                        <td className="px-5 py-2 font-bold">{p.name}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{kgText(p.kg)}</td>
-                        <td className="px-3 py-2 text-right font-bold tabular-nums">{inr(p.amount)}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{p.kg ? inr(p.amount / p.kg) : "—"}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{inr(p.lastRate)}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{p.bills}</td>
-                        <td className="px-5 py-2">{fmtDate(p.last)}</td>
+                    {productRows.map((x) => (
+                      <tr key={x.name}>
+                        <td className="px-5 py-2 font-bold">{x.name}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{kgText(x.kg)}</td>
+                        <td className="px-3 py-2 text-right font-bold tabular-nums">{inr(x.amount)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{x.kg ? inr(x.amount / x.kg) : "—"}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{inr(x.lastRate)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{x.bills}</td>
+                        <td className="px-5 py-2">{fmtDate(x.last)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -920,10 +1231,10 @@ export default function CustomersCRM({
           <section className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
             <h4 className="px-5 pt-5 pb-1 text-sm font-black text-black">Advance orders</h4>
             <p className="px-5 pb-3 text-[11px] text-black/50">
-              Advance paid, due date, balance to collect and the final bill each advance became.
+              {pl} · advance paid, due date, balance to collect and the final bill each advance became.
             </p>
-            {billSearch}
-            {billTable(advances, "No advance orders.")}
+            <div className="max-w-sm px-5 pb-3">{searchBox}</div>
+            {billTable(pAdvances.filter(matchSearch), "No advance orders in this period.")}
           </section>
         )}
 
@@ -932,15 +1243,15 @@ export default function CustomersCRM({
             <section className="rounded-2xl border border-black/10 bg-white shadow-sm overflow-hidden">
               <h4 className="px-5 pt-5 pb-1 text-sm font-black text-black">Credit bills</h4>
               <p className="px-5 pb-3 text-[11px] text-black/50">
-                Outstanding now: <strong className={selected.outstanding > 0 ? "text-rose-700" : ""}>{inr(selected.outstanding)}</strong>
+                {pl} · outstanding now: <strong className={selected.outstanding > 0 ? "text-rose-700" : ""}>{inr(selected.outstanding)}</strong>
               </p>
-              {billSearch}
-              {billTable(credits, "No credit bills.")}
+              <div className="max-w-sm px-5 pb-3">{searchBox}</div>
+              {billTable(pCredits.filter(matchSearch), "No credit bills in this period.")}
             </section>
             <section className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-              <h4 className="mb-3 text-sm font-black text-black">Payments received by mode</h4>
+              <h4 className="mb-3 text-sm font-black text-black">Payments received by mode · {pl}</h4>
               {modeMap.size === 0 ? (
-                <p className="text-xs font-semibold text-black/50">No payments yet.</p>
+                <p className="text-xs font-semibold text-black/50">No payments in this period.</p>
               ) : (
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   {[...modeMap.entries()].map(([mode, e]) => (
@@ -984,15 +1295,54 @@ export default function CustomersCRM({
     ["new", "New (30 days)"],
     ["inactive", "Not seen 30+ days"],
   ];
+  const tierOrder: Tier[] = ["top", "regular", "new", "occasional", "lapsed", "none"];
+  const listPl = periodLabel(period, fromDate, toDate);
 
   return (
     <div className="space-y-5">
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
+        <p className="text-xs font-bold text-black/60">
+          Figures for <span className="text-[#002A9A]">{listPl}</span>
+          {period !== "all" && " · only customers who bought in this period"}
+        </p>
+        <PeriodFilterBar
+          period={period}
+          from={fromDate}
+          to={toDate}
+          onChange={(pk, f, t) => {
+            setPeriod(pk);
+            setFromDate(f);
+            setToDate(t);
+          }}
+        />
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         {tile(Users, filtersOn ? "Customers shown" : "Customers", String(totals.count))}
+        {tile(Receipt, "Bills", String(totals.bills))}
         {tile(IndianRupee, "Total billed", inr(totals.billed))}
         {tile(Package, "Kg bought", kgText(totals.kg))}
-        {tile(Wallet, "Outstanding", inr(totals.outstanding), totals.outstanding > 0 ? "text-rose-700" : "")}
-        {tile(CalendarClock, "Advance held", inr(totals.advanceHeld))}
+        {tile(Wallet, "Outstanding", inr(totals.outstanding), totals.outstanding > 0 ? "text-rose-700" : "", () => setStatus("due"), status === "due")}
+        {tile(CalendarClock, "Advance held", inr(totals.advanceHeld), "", () => setStatus("advance"), status === "advance")}
+      </div>
+
+      {/* Customer types: press one to list only those customers */}
+      <div className="flex flex-wrap gap-2">
+        {tierOrder.map((t) => (
+          <button
+            key={t}
+            type="button"
+            title={TIER_META[t].hint}
+            onClick={() => setTierFilter(tierFilter === t ? "all" : t)}
+            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+              tierFilter === t ? "border-[#002A9A] bg-[#002A9A] text-white" : "border-black/10 bg-white hover:bg-black/[0.03]"
+            }`}
+          >
+            <span className={`h-2.5 w-2.5 rounded-full border ${TIER_META[t].cls}`} />
+            <span className="text-[11px] font-black uppercase tracking-wider">{TIER_META[t].label}</span>
+            <span className={`rounded-full px-1.5 text-[10px] font-black ${tierFilter === t ? "bg-white/20" : "bg-black/5"}`}>{tierCounts[t] || 0}</span>
+          </button>
+        ))}
       </div>
 
       {/* Filters */}
@@ -1027,26 +1377,24 @@ export default function CustomersCRM({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select className={control} value={period} onChange={(e) => setPeriod(e.target.value as Period)} title="Customers who bought in this period">
-            <option value="all">Bought: any time</option>
-            <option value="7">Bought: last 7 days</option>
-            <option value="30">Bought: last 30 days</option>
-            <option value="90">Bought: last 3 months</option>
-            <option value="365">Bought: last 12 months</option>
-            <option value="custom">Bought: between dates…</option>
+          <select className={control} value={tierFilter} onChange={(e) => setTierFilter(e.target.value as "all" | Tier)} title="Customer type">
+            <option value="all">Type: all customers</option>
+            {tierOrder.map((t) => (
+              <option key={t} value={t}>
+                Type: {TIER_META[t].label} ({tierCounts[t] || 0})
+              </option>
+            ))}
           </select>
-          {period === "custom" && (
-            <>
-              <input type="date" className={control} value={fromDate} onChange={(e) => setFromDate(e.target.value)} aria-label="From date" />
-              <span className="text-xs font-bold text-black/40">to</span>
-              <input type="date" className={control} value={toDate} onChange={(e) => setToDate(e.target.value)} aria-label="To date" />
-            </>
-          )}
+          <select className={control} value={custGst} onChange={(e) => setCustGst(e.target.value as CustGst)} title="Customers with GST or non-GST bills">
+            <option value="ALL">Bills: GST and non-GST</option>
+            <option value="GST">Bills: has GST bills</option>
+            <option value="NONGST">Bills: has non-GST bills</option>
+          </select>
           <select className={control} value={productFilter} onChange={(e) => setProductFilter(e.target.value)} title="Customers who bought this product">
             <option value="">Product: any</option>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                Bought {p.name}
+            {products.map((x) => (
+              <option key={x.id} value={x.id}>
+                Bought {x.name}
               </option>
             ))}
           </select>
@@ -1103,38 +1451,75 @@ export default function CustomersCRM({
               <thead>
                 <tr className="border-b border-black/10 bg-black/[0.02] text-left text-[10px] font-black uppercase tracking-wider text-black/60">
                   <th className="px-5 py-3">Customer</th>
-                  <th className="px-3 py-3 text-right">Bills</th>
+                  <th className="px-3 py-3">Type</th>
+                  <th className="px-3 py-3 text-right">Bills{period !== "all" ? " (period)" : ""}</th>
                   <th className="px-3 py-3 text-right">Kg bought</th>
-                  <th className="px-3 py-3 text-right">Total billed</th>
+                  <th className="px-3 py-3 text-right">Billed</th>
                   <th className="px-3 py-3 text-right">Outstanding</th>
                   <th className="px-3 py-3 text-right">Advances</th>
-                  <th className="px-3 py-3 text-right">Special rates</th>
                   <th className="px-5 py-3">Last bill</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/5">
-                {list.map((c) => {
+                {list.map(({ c, st }) => {
                   const adv = openAdvances(c);
+                  const rc = rateCount(c.phone);
                   return (
-                    <tr key={c.phone} onClick={() => openCustomer(c.phone)} className="cursor-pointer hover:bg-[#F7F9FE]">
+                    <tr key={c.phone} onClick={() => openCustomer(c.phone)} className="cursor-pointer hover:bg-[#F7F9FE]" title="Open this customer's dashboard and bills">
                       <td className="px-5 py-3">
                         <div className="font-bold text-black">{c.name || "Unnamed customer"}</div>
                         <div className="text-[10px] font-semibold text-black/50">
                           +91 {c.phone}
                           {c.partyGst ? ` · GST ${c.partyGst}` : ""}
                         </div>
+                        {(rc > 0 || st.gstBills > 0) && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {rc > 0 && <Flag cls="bg-sky-50 text-sky-800">{rc} special rate{rc === 1 ? "" : "s"}</Flag>}
+                            {st.gstBills > 0 && <Flag cls="bg-violet-50 text-violet-800">{st.gstBills} GST bill{st.gstBills === 1 ? "" : "s"}</Flag>}
+                          </div>
+                        )}
                       </td>
-                      <td className="px-3 py-3 text-right tabular-nums">{c.bills.filter((b) => b.kind === "bill" && b.status !== "Cancelled").length}</td>
-                      <td className="px-3 py-3 text-right tabular-nums">{c.kg ? r3(c.kg).toLocaleString("en-IN", { maximumFractionDigits: 3 }) : "—"}</td>
-                      <td className="px-3 py-3 text-right font-bold tabular-nums">{inr(c.billed)}</td>
-                      <td className={`px-3 py-3 text-right tabular-nums ${c.outstanding > 0 ? "font-bold text-rose-700" : "text-black/40"}`}>
-                        {c.outstanding > 0 ? inr(c.outstanding) : "—"}
+                      <td className="px-3 py-3">
+                        <TierBadge tier={tierOf(c)} />
                       </td>
-                      <td className={`px-3 py-3 text-right tabular-nums ${adv ? "font-bold text-amber-700" : "text-black/40"}`}>
-                        {adv ? `${adv} open · ${inr(c.advanceHeld)}` : "—"}
+                      <td className="px-3 py-3 text-right tabular-nums">{st.bills}</td>
+                      <td className="px-3 py-3 text-right tabular-nums">{st.kg ? r3(st.kg).toLocaleString("en-IN", { maximumFractionDigits: 3 }) : "—"}</td>
+                      <td className="px-3 py-3 text-right font-bold tabular-nums">{inr(st.billed)}</td>
+                      <td className="px-3 py-3 text-right tabular-nums">
+                        {c.outstanding > 0 ? (
+                          <button
+                            type="button"
+                            title="See the unpaid credit bills"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCustomer(c.phone, "due");
+                            }}
+                            className="rounded-md px-1.5 py-0.5 font-bold text-rose-700 underline decoration-dotted underline-offset-2 hover:bg-rose-50 cursor-pointer"
+                          >
+                            {inr(c.outstanding)}
+                          </button>
+                        ) : (
+                          <span className="text-black/40">—</span>
+                        )}
                       </td>
-                      <td className="px-3 py-3 text-right tabular-nums">{rateCount(c.phone) || "—"}</td>
-                      <td className="px-5 py-3">{fmtDate(c.lastAt)}</td>
+                      <td className="px-3 py-3 text-right tabular-nums">
+                        {adv ? (
+                          <button
+                            type="button"
+                            title="See the open advance orders"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCustomer(c.phone, "openadvance");
+                            }}
+                            className="rounded-md px-1.5 py-0.5 font-bold text-amber-700 underline decoration-dotted underline-offset-2 hover:bg-amber-50 cursor-pointer"
+                          >
+                            {adv} open · {inr(c.advanceHeld)}
+                          </button>
+                        ) : (
+                          <span className="text-black/40">—</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3 whitespace-nowrap">{fmtDate(c.lastAt)}</td>
                     </tr>
                   );
                 })}
