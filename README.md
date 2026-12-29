@@ -4,8 +4,8 @@ PWA point-of-sale for **Akshaya Products** (Gouthaman R S), 20/50, Kutty Street,
 
 One billing panel for garlic and small onion, sold by weight in kg and grams. It includes:
 - Item-level GST (HSN, CGST / SGST per rate)
-- Quotations (QT-YYYY-00001)
-- Bills, advances and credit on one invoice series (INV-YYYY-00001)
+- Quotations (QT-2026-XXXXX)
+- Bills, advances and credit bills numbered INV-2026-XXXXX (random code, year changes automatically)
 - Customer-wise special rates and a Customers CRM
 - Inventory with selling options and a stock ledger
 - Expenses, premium coupons and anniversary offers
@@ -25,6 +25,7 @@ Invoices follow the Akshaya Products bill book: GSTIN, M/s., Party GST No., and 
    1. `supabase_NEW_PROJECT_SETUP.sql` (schema and server functions; safe to run again)
    2. `supabase_migrations/2026-12-29_customer_rates.sql` (customer-wise rates and anniversary date)
    3. `supabase_akshaya_catalogue.sql` (garlic & onion price list)
+   4. `supabase_migrations/2026-12-29_random_invoice_numbers.sql` (INV-2026-XXXXX / QT-2026-XXXXX numbering)
 4. `npm run dev`
 
 Theme: blue and white. Shop details are editable in Store Settings.

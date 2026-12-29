@@ -4520,15 +4520,15 @@ export default function POSBilling() {
 
   if (!isAuthorized) {
     return (
-      <div className="min-h-dvh w-full relative overflow-hidden font-sans bg-[#072659] text-white flex items-center">
-        {/* Soft gold glow top-left, dark gradient base */}
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(100,181,246,0.16),transparent_55%),linear-gradient(135deg,#072659_0%,#001F73_45%,#002A9A_100%)]" />
+      <div className="min-h-dvh w-full relative overflow-hidden font-sans bg-[#00185C] text-white flex items-center">
+        {/* Soft blue glow top-left, deep blue gradient base */}
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(47,111,237,0.16),transparent_55%),linear-gradient(135deg,#001A66_0%,#00226F_45%,#0A3AA8_100%)]" />
 
         <div className="relative z-10 w-full max-w-6xl mx-auto px-6 sm:px-10 py-12 grid lg:grid-cols-2 gap-12 lg:gap-24 items-center">
           {/* Left: brand */}
           <section>
-            <div className="w-28 h-28 rounded-3xl bg-transparent border border-[#2F6FED]/30 overflow-hidden shadow-[0_20px_50px_-15px_rgba(0,0,0,0.8)]">
-              <img src="/logo.png" alt={`${BRAND_EN} logo`} className="block w-full h-full object-cover" />
+            <div className="w-28 h-28 rounded-3xl bg-white border border-[#2F6FED]/30 overflow-hidden shadow-[0_20px_50px_-15px_rgba(0,0,0,0.8)]">
+              <img src="/logo.png" alt="Akshaya Products logo" className="block w-full h-full object-contain" />
             </div>
 
             <div className="mt-8 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] border border-white/10">
@@ -5361,13 +5361,15 @@ export default function POSBilling() {
             <div className="flex items-center gap-3">
               <img
                 src="/icon.png"
-                alt={`${BRAND_EN} logo`}
-                className="w-11 h-11 rounded-full object-cover flex-shrink-0"
+                alt="Akshaya Products"
+                className="w-11 h-11 rounded-xl bg-white object-contain flex-shrink-0 ring-1 ring-[#2F6FED]/60"
               />
-              {/* Shop name in gold beside the logo */}
-              <span className="font-serif text-[15px] font-bold leading-tight text-[#BBDEFB] max-w-[150px] line-clamp-2">
-                {BRAND_EN}
-              </span>
+              {/* White "AKSHAYA PRODUCTS" wordmark for the blue sidebar */}
+              <img
+                src="/logo-wordmark-white.png"
+                alt={BRAND_EN}
+                className="h-10 w-auto max-w-[130px] object-contain"
+              />
             </div>
 
             {/* Close Button Inside Sidebar (Mobile) */}
@@ -6041,15 +6043,17 @@ export default function POSBilling() {
                       <span>POS Billing Panel</span>
                     </h2>
                     {/* Number this bill will get. A preview: it is only taken when the sale is saved, so it moves on if another counter saves first. */}
+                    {nextInvoicePreview && (
                     <span
                       role="status"
                       aria-live="polite"
-                      title={nextInvoicePreview ? "Next invoice number" : "The number appears after the database update"}
+                      title="Next invoice number"
                       className="shrink-0 whitespace-nowrap rounded-md border border-[#002A9A]/30 bg-[#E6EEFD] px-2 py-1 text-[11px] sm:text-xs font-black leading-none tabular-nums text-[#001F73]"
                     >
                       <span className="sr-only">Invoice number </span>
-                      {nextInvoicePreview || "—"}
+                      {nextInvoicePreview}
                     </span>
+                    )}
                   </div>
                   <p className="text-xs sm:text-sm font-medium text-gray-500 leading-snug mt-1 ml-4">
                     Quick Invoice generator &amp; database synced checkout
