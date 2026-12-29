@@ -130,6 +130,7 @@ import { realCustomerName, saleCustomerName } from "@/lib/customerName";
 import ExportButton, { SubtitleWithExport } from "@/app/components/ExportButton";
 import PeriodFilterBar from "@/app/components/PeriodFilterBar";
 import BillTypeFilter from "@/app/components/BillTypeFilter";
+import GstFilter, { matchesGstFilter, type GstFilterValue } from "@/app/components/GstFilter";
 import UserRoleFilter from "@/app/components/UserRoleFilter";
 import CreatedByBadge from "@/app/components/CreatedByBadge";
 import { matchesRoleFilter, type RoleFilter } from "@/lib/userRole";
@@ -1289,6 +1290,8 @@ export default function POSBilling() {
   const HISTORY_PAGE = 50;
   const [historyVisible, setHistoryVisible] = useState(HISTORY_PAGE);
   const [historyRoleFilter, setHistoryRoleFilter] = useState<RoleFilter>("ALL");
+  const [historyGstFilter, setHistoryGstFilter] = useState<GstFilterValue>("ALL");
+  const [advGstFilter, setAdvGstFilter] = useState<GstFilterValue>("ALL");
   const [orderFilterSource, setOrderFilterSource] = useState("ALL");
   const [orderFilterStatus, setOrderFilterStatus] = useState("ALL");
   const [historyPeriod, setHistoryPeriod] = useState<
@@ -4684,6 +4687,7 @@ export default function POSBilling() {
       return false;
     }
     if (!matchesRoleFilter(order.created_by, historyRoleFilter)) return false;
+    if (!matchesGstFilter(order, historyGstFilter)) return false;
     const matchId = (order.invoiceNo || order.invoice_no || order.id || "")
       .toLowerCase()
       .includes(deferredOrderSearchId.trim().replace(/^#/, "").toLowerCase());
@@ -4858,6 +4862,7 @@ export default function POSBilling() {
   const filteredAdvanceOrders = advanceOrders.filter((a) => {
     if (!isDateInPeriod(a.created_at, advPeriod, advStartDate, advEndDate)) return false;
     if (!matchesRoleFilter((a as { created_by?: string | null }).created_by, advRoleFilter)) return false;
+    if (!matchesGstFilter(a, advGstFilter)) return false;
     if (advStatusFilter !== "ALL" && (a.status?.toUpperCase() ?? "PENDING") !== advStatusFilter) return false;
     const id = advSearchQuery.trim().replace(/^#/, "").toLowerCase();
     if (id && !`${a.id} ${advanceInvoiceNo(a)}`.toLowerCase().includes(id)) return false;
@@ -7398,7 +7403,7 @@ export default function POSBilling() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4 mb-6 max-sm:[&>*:first-child]:col-span-2">
               {(() => {
                 const periodOrders = advanceOrders.filter(
-                  (a) => isDateInPeriod(a.created_at, advPeriod, advStartDate, advEndDate) && matchesRoleFilter((a as { created_by?: string | null }).created_by, advRoleFilter),
+                  (a) => isDateInPeriod(a.created_at, advPeriod, advStartDate, advEndDate) && matchesRoleFilter((a as { created_by?: string | null }).created_by, advRoleFilter) && matchesGstFilter(a, advGstFilter),
                 );
                 const pending = periodOrders.filter((a) => a.status === "PENDING" || a.status === "READY");
                 const outstanding = pending.reduce((acc, a) => acc + calculateOrderTotals(a).balance, 0);
@@ -7422,7 +7427,7 @@ export default function POSBilling() {
             </div>
 
             {/* Filters */}
-            <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 mb-5 shadow-sm grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+            <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 mb-5 shadow-sm grid grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4">
               <label className="block max-sm:col-span-2">
                 <span className="block text-[9px] font-black uppercase tracking-wider text-black mb-1.5">Search Invoice No</span>
                 <div className="relative">
@@ -7471,6 +7476,7 @@ export default function POSBilling() {
                 </select>
               </label>
               <UserRoleFilter value={advRoleFilter} onChange={setAdvRoleFilter} />
+              <GstFilter value={advGstFilter} onChange={setAdvGstFilter} />
             </div>
 
             {/* Table */}
@@ -7663,7 +7669,7 @@ export default function POSBilling() {
               <>
                 {/* Search and Filters Bar */}
                 <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 mb-5 shadow-sm">
-                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4 w-full">
+                  <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4 w-full">
                     <div className="max-sm:col-span-2">
                       <label className="block text-[9px] font-black text-black uppercase tracking-wider mb-1.5">
                         Search Order ID
@@ -7718,6 +7724,7 @@ export default function POSBilling() {
                       </select>
                     </div>
                     <UserRoleFilter value={historyRoleFilter} onChange={setHistoryRoleFilter} />
+                    <GstFilter value={historyGstFilter} onChange={setHistoryGstFilter} />
                   </div>
                 </div>
 

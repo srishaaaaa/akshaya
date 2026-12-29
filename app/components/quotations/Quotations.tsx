@@ -9,6 +9,7 @@ import ExportButton, { SubtitleWithExport } from "@/app/components/ExportButton"
 import PeriodFilterBar from "@/app/components/PeriodFilterBar";
 import { isDateInPeriod, type PeriodKey } from "@/lib/period";
 import UserRoleFilter from "@/app/components/UserRoleFilter";
+import GstFilter, { matchesGstFilter, type GstFilterValue } from "@/app/components/GstFilter";
 import CreatedByBadge from "@/app/components/CreatedByBadge";
 import { matchesRoleFilter, type RoleFilter } from "@/lib/userRole";
 import DocumentViewShell from "@/app/components/DocumentViewShell";
@@ -85,6 +86,7 @@ export default function Quotations({
   const [searchPhone, setSearchPhone] = useState("");
   const [status, setStatus] = useState<"ALL" | "Open" | "Expired" | "Converted">("ALL");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("ALL");
+  const [gstFilter, setGstFilter] = useState<GstFilterValue>("ALL");
   const [period, setPeriod] = useState<PeriodKey>("all");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -99,10 +101,11 @@ export default function Quotations({
       if (ph && !q.phone.includes(ph)) return false;
       if (status !== "ALL" && quotationDisplayStatus(q) !== status) return false;
       if (!matchesRoleFilter(q.created_by, roleFilter)) return false;
+      if (!matchesGstFilter(q, gstFilter)) return false;
       // The quotation date is a plain day: read it as local midnight, like the From / To dates.
       return isDateInPeriod(`${String(q.quotation_date).slice(0, 10)}T00:00:00`, period, fromDate, toDate);
     });
-  }, [quotations, search, searchName, searchPhone, status, roleFilter, period, fromDate, toDate]);
+  }, [quotations, search, searchName, searchPhone, status, roleFilter, gstFilter, period, fromDate, toDate]);
 
   const counts = useMemo(() => {
     const c = { Open: 0, Expired: 0, Converted: 0 } as Record<string, number>;
@@ -196,7 +199,7 @@ export default function Quotations({
         />
       </div>
 
-      <div className="mb-5 grid grid-cols-2 gap-3 rounded-2xl border border-black/10 bg-white p-4 shadow-sm sm:gap-4 sm:p-5 lg:grid-cols-5">
+      <div className="mb-5 grid grid-cols-2 gap-3 rounded-2xl border border-black/10 bg-white p-4 shadow-sm sm:gap-4 sm:p-5 lg:grid-cols-6">
         <label className="col-span-2 block sm:col-span-1">
           <span className="mb-1.5 block text-[9px] font-black uppercase tracking-wider text-black">Search QT No</span>
           <div className="relative">
@@ -222,6 +225,7 @@ export default function Quotations({
           </select>
         </label>
         <UserRoleFilter value={roleFilter} onChange={setRoleFilter} />
+        <GstFilter value={gstFilter} onChange={setGstFilter} />
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm">

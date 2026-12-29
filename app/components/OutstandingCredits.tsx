@@ -2,6 +2,7 @@
 
 import { realCustomerName, saleCustomerName } from "@/lib/customerName";
 import UserRoleFilter from "@/app/components/UserRoleFilter";
+import GstFilter, { matchesGstFilter, type GstFilterValue } from "@/app/components/GstFilter";
 import CreatedByBadge from "@/app/components/CreatedByBadge";
 import { matchesRoleFilter, type RoleFilter } from "@/lib/userRole";
 import ExportButton, { SubtitleWithExport } from "@/app/components/ExportButton";
@@ -115,6 +116,7 @@ export default function OutstandingCredits({
   const [searchName, setSearchName] = useState("");
   const [searchPhone, setSearchPhone] = useState("");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("ALL");
+  const [gstFilter, setGstFilter] = useState<GstFilterValue>("ALL");
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -189,6 +191,7 @@ export default function OutstandingCredits({
     if (n && !saleCustomerName(o.customer_name).toLowerCase().includes(n)) return false;
     if (p && !(o.customer_phone || "").replace(/\D/g, "").includes(p)) return false;
     if (!matchesRoleFilter(r.created_by, roleFilter)) return false;
+    if (!matchesGstFilter(o, gstFilter)) return false;
     return true;
   };
 
@@ -212,11 +215,11 @@ export default function OutstandingCredits({
         ...o,
         daysOverdue: toDaysOverdue(o.credit_due_date),
       }));
-  }, [allOutstanding, search, searchName, searchPhone, roleFilter, fromDate, toDate, datePreset]);
+  }, [allOutstanding, search, searchName, searchPhone, roleFilter, gstFilter, fromDate, toDate, datePreset]);
 
   const filteredHistory = useMemo(() => {
     return allHistory.filter((o) => matchesSearch(o, search)).filter(matchesDate);
-  }, [allHistory, search, searchName, searchPhone, roleFilter, fromDate, toDate, datePreset]);
+  }, [allHistory, search, searchName, searchPhone, roleFilter, gstFilter, fromDate, toDate, datePreset]);
 
   // Export CSV: every row of the active tab (Outstanding or Settled History) that passes the
   // current search / period / date filters — the same rows the table shows, not just one page.
@@ -538,7 +541,7 @@ export default function OutstandingCredits({
       </div>
 
       {/* ── FILTER CARD (matches Advance Orders) ── */}
-      <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 shadow-sm grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+      <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-5 shadow-sm grid grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4">
         <label className="block max-sm:col-span-2">
           <span className="block text-[9px] font-black uppercase tracking-wider text-black mb-1.5">Search Invoice No</span>
           <div className="relative">
@@ -584,6 +587,7 @@ export default function OutstandingCredits({
           </select>
         </label>
         <UserRoleFilter value={roleFilter} onChange={setRoleFilter} />
+        <GstFilter value={gstFilter} onChange={setGstFilter} />
       </div>
 
       {/* ── TAB 1: OUTSTANDING TABLE ── */}
