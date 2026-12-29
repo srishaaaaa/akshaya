@@ -86,3 +86,30 @@ BEGIN
 END $$;
 
 GRANT EXECUTE ON FUNCTION public.rnr_peek_invoice_no() TO anon, authenticated;
+
+-- Old advance receipts (DEP-2026-38572) become INV-<their year>-<5 random>.
+-- They stay advances: the rows keep is_advance / order_type ADVANCE, which the app reads.
+DO $$
+DECLARE r RECORD; v_new TEXT;
+BEGIN
+  FOR r IN SELECT id, invoice_no FROM public.orders WHERE invoice_no LIKE 'DEP-%' LOOP
+    LOOP
+      v_new := 'INV-' || split_part(r.invoice_no, '-', 2) || '-' || public.akshaya_random_code();
+      EXIT WHEN NOT EXISTS (SELECT 1 FROM public.orders WHERE invoice_no = v_new);
+    END LOOP;
+    UPDATE public.orders              SET invoice_no = v_new           WHERE id = r.id;
+    UPDATE public.orders              SET reference_number = v_new     WHERE reference_number = r.invoice_no;
+    UPDATE public.advance_orders      SET deposit_id = v_new           WHERE deposit_id = r.invoice_no;
+    UPDATE public.advance_orders      SET completed_order_id = v_new   WHERE completed_order_id = r.invoice_no;
+    UPDATE public.coupon_redemptions  SET invoice_no = v_new           WHERE invoice_no = r.invoice_no;
+    UPDATE public.loose_sale_tracking SET invoice_no = v_new           WHERE invoice_no = r.invoice_no;
+    UPDATE public.quotations          SET converted_invoice_no = v_new WHERE converted_invoice_no = r.invoice_no;
+    UPDATE public.inventory_logs      SET reference_id = v_new         WHERE reference_id = r.invoice_no;
+  END LOOP;
+END $$;
+
+-- Stock ledger lines of the renamed Wholesale bills follow their new INV numbers.
+UPDATE public.inventory_logs l
+SET reference_id = 'INV-' || substr(l.reference_id, 4)
+WHERE l.reference_id LIKE 'WS-%'
+  AND EXISTS (SELECT 1 FROM public.orders o WHERE o.invoice_no = 'INV-' || substr(l.reference_id, 4));

@@ -176,7 +176,7 @@ import CustomerRatesEditor from "@/app/components/CustomerRatesEditor";
 import CustomersCRM from "@/app/components/CustomersCRM";
 import InvoiceModal from "@/app/components/InvoiceModal";
 import PrintSettingsModal from "@/app/components/PrintSettingsModal";
-import { checkCoupon, adjustProductStock, fetchQuotations } from "@/app/pos/actions";
+import { checkCoupon, adjustProductStock, fetchQuotations, markQuotationConverted } from "@/app/pos/actions";
 import QuotationCreatedModal from "@/app/components/quotations/QuotationCreatedModal";
 import QuotationDetailsModal from "@/app/components/quotations/QuotationDetailsModal";
 import { orderSources } from "@/lib/orderSource";
@@ -2334,6 +2334,12 @@ export default function POSBilling() {
       }
       const advId = savedAdvance.advanceOrderId;
       pendingAdvanceRef.current = null;
+      // Made from a quotation: the quotation is now converted, to this advance's INV number.
+      if (convertingQuotation) {
+        const conv = await markQuotationConverted(convertingQuotation.id, advId);
+        if (!conv.success) toast.error(`Advance saved, but quotation ${convertingQuotation.quotation_no} could not be marked converted: ${conv.error}`);
+        setConvertingQuotation(null);
+      }
 
       // Capture receipt details before clearing the form.
       const receiptCustomerName = customerName.trim();
@@ -3642,7 +3648,7 @@ export default function POSBilling() {
     const openAdvances = advanceOrders
       .filter((a: any) => {
         const st = String(a.status || "").toUpperCase();
-        return st !== "COMPLETED" && st !== "CANCELLED" && String(a.id || "").toUpperCase().startsWith("DEP-");
+        return st !== "COMPLETED" && st !== "CANCELLED";
       })
       .map((a: any) => ({
         ...a,
@@ -7237,6 +7243,7 @@ export default function POSBilling() {
                     <div>
                       <p className="text-sm font-black tracking-wider text-[#001F73]">{advanceInvoiceNo(selectedAdvance)}</p>
                       <h3 className="text-lg font-black text-[#000000] tracking-tight">Advance Order Details</h3>
+                      <CreatedByBadge role={(selectedAdvance as { created_by?: string | null }).created_by} className="mt-1 flex w-fit" />
                     </div>
                     <button onClick={closeAdvanceDialog} className="w-9 h-9 shrink-0 flex items-center justify-center rounded-xl border border-black/10 bg-white text-black hover:bg-[#002A9A] hover:border-[#002A9A] hover:text-white transition-colors cursor-pointer">
                       <X className="w-4 h-4" />
@@ -7865,7 +7872,7 @@ export default function POSBilling() {
                               className="border-b border-black/5 hover:bg-[#F8FAFD] transition-colors"
                             >
                               <td className="p-4 max-[1359px]:px-2 text-xs font-semibold text-[#000000]">
-                                <span className="whitespace-nowrap">{order.invoiceNo || order.invoice_no || order.id}</span>
+                                <span className="block whitespace-nowrap">{order.invoiceNo || order.invoice_no || order.id}</span>
                                 <CreatedByBadge role={order.created_by} className="mt-1 flex w-fit" />
                                 <span className="mt-1 block w-fit rounded border border-[#002A9A]/30 bg-[#E6EEFD] px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-[#001F73]">
                                   Tax Invoice
@@ -10499,6 +10506,7 @@ export default function POSBilling() {
                   <p className="text-sm font-black tracking-wider tabular-nums text-[#001F73] mt-1">
                     {selectedOrder.invoiceNo || selectedOrder.invoice_no || selectedOrder.id}
                   </p>
+                  <CreatedByBadge role={selectedOrder.created_by} className="mt-1.5 flex w-fit" />
                 </div>
                 <button
                   onClick={() => setSelectedOrder(null)}

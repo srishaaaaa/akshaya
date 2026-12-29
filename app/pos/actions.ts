@@ -956,6 +956,27 @@ export async function saveQuotation(input: QuotationInput): Promise<{ quotation?
   }
 }
 
+/**
+ * A quotation turned into an advance order: mark it CONVERTED with the advance's INV number.
+ * (Bills and credit bills are converted by the sale itself.) An already converted quotation is left alone.
+ */
+export async function markQuotationConverted(quotationId: string, invoiceNo: string): Promise<{ success: boolean; error?: string }> {
+  const role = await currentRole();
+  if (!role) return { success: false, error: "Please log out and log in again." };
+  if (!isSupabaseConfigured || !quotationId || !invoiceNo) return { success: false, error: "Nothing to update" };
+  try {
+    const { error } = await supabase
+      .from("quotations")
+      .update({ status: "CONVERTED", converted_invoice_no: invoiceNo, converted_at: new Date().toISOString() })
+      .eq("id", quotationId)
+      .neq("status", "CONVERTED");
+    if (error) throw error;
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: (e as Error)?.message || String(e) };
+  }
+}
+
 /** The next invoice number, as a preview only (the real number is given when the sale is saved). */
 export async function previewNextInvoiceNo(): Promise<string | null> {
   try {
