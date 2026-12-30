@@ -802,6 +802,9 @@ export default function CustomersCRM({
       </label>
     );
 
+    /** The invoice to open for a row: a sale its own number; an advance its final bill once billed, else its own INV number. */
+    const invoiceNoOf = (b: Bill) => (b.kind === "advance" ? b.fromAdvance || b.invoice || b.id : b.invoice || b.id).replace(/^#/, "");
+
     /** Every line, weight, rate and the money summary of one bill (opened from the list). */
     const billDetail = (b: Bill) => (
       <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
@@ -852,15 +855,13 @@ export default function CustomersCRM({
               <dd className={`text-right font-bold ${k === "Balance" ? "text-rose-700" : "text-black"}`}>{v}</dd>
             </div>
           ))}
-          {b.kind === "bill" && (
-            <button
-              type="button"
-              onClick={() => onViewInvoice(b.invoice || b.id)}
-              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#002A9A] px-3 py-2 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#001F73] cursor-pointer"
-            >
-              <Eye className="h-3.5 w-3.5" /> View / print bill
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => onViewInvoice(invoiceNoOf(b))}
+            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#002A9A] px-3 py-2 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#001F73] cursor-pointer"
+          >
+            <Eye className="h-3.5 w-3.5" /> {b.kind === "advance" ? (b.status === "Advance billed" ? "View / print final bill" : "View / print advance receipt") : "View / print bill"}
+          </button>
         </dl>
       </div>
     );
@@ -924,19 +925,17 @@ export default function CustomersCRM({
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5">
-                          {b.kind === "bill" && (
-                            <button
-                              type="button"
-                              title="View / print bill"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onViewInvoice(b.invoice || b.id);
-                              }}
-                              className="rounded-lg border border-black/10 p-1.5 text-black/70 hover:bg-white hover:text-[#002A9A] cursor-pointer"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            title={b.kind === "advance" ? "View / print the advance invoice" : "View / print bill"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onViewInvoice(invoiceNoOf(b));
+                            }}
+                            className="rounded-lg border border-black/10 p-1.5 text-black/70 hover:bg-white hover:text-[#002A9A] cursor-pointer"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </button>
                           <span className="text-black/35">{open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}</span>
                         </div>
                       </td>
