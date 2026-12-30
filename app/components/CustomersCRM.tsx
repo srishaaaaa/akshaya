@@ -217,7 +217,11 @@ export default function CustomersCRM({
   onNewBill: (c: { name: string; phone: string; address: string; partyGst: string }) => void;
 }) {
   // Customer list
-  const [query, setQuery] = useState("");
+  // Separate search boxes: name, mobile, bill no., GST no.
+  const [nameQ, setNameQ] = useState("");
+  const [phoneQ, setPhoneQ] = useState("");
+  const [billQ, setBillQ] = useState("");
+  const [gstQ, setGstQ] = useState("");
   const [sortBy, setSortBy] = useState<"recent" | "billed" | "outstanding" | "kg" | "bills" | "name" | "oldest">("recent");
   const [status, setStatus] = useState<Status>("all");
   const [tierFilter, setTierFilter] = useState<"all" | Tier>("all");
@@ -399,8 +403,10 @@ export default function CustomersCRM({
   };
 
   const list = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const digits = q.replace(/\D/g, "");
+    const nq = nameQ.trim().toLowerCase();
+    const pq = phoneQ.replace(/\D/g, "");
+    const bq = billQ.trim().replace(/^#/, "").toLowerCase();
+    const gq = gstQ.trim().toLowerCase();
     const min = Number(minBilled) || 0;
     const now = Date.now();
     const filtered = customers.filter((c) => {
@@ -421,14 +427,11 @@ export default function CustomersCRM({
         );
         if (!hit) return false;
       }
-      if (!q) return true;
-      return (
-        c.name.toLowerCase().includes(q) ||
-        (digits.length > 0 && c.phone.includes(digits)) ||
-        c.partyGst.toLowerCase().includes(q) ||
-        c.address.toLowerCase().includes(q) ||
-        c.bills.some((b) => b.invoice.toLowerCase().includes(q))
-      );
+      if (nq && !c.name.toLowerCase().includes(nq) && !c.address.toLowerCase().includes(nq)) return false;
+      if (pq && !c.phone.includes(pq)) return false;
+      if (bq && !c.bills.some((b) => b.invoice.toLowerCase().includes(bq))) return false;
+      if (gq && !c.partyGst.toLowerCase().includes(gq)) return false;
+      return true;
     });
     const withStats = filtered.map((c) => ({ c, st: statsOf(c) }));
     if (sortBy === "billed") withStats.sort((a, b) => b.st.billed - a.st.billed);
@@ -440,11 +443,14 @@ export default function CustomersCRM({
     else withStats.sort((a, b) => (a.c.lastAt < b.c.lastAt ? 1 : -1));
     return withStats;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customers, query, sortBy, status, tierFilter, custGst, period, fromDate, toDate, productFilter, minBilled, rates, tiers]);
+  }, [customers, nameQ, phoneQ, billQ, gstQ, sortBy, status, tierFilter, custGst, period, fromDate, toDate, productFilter, minBilled, rates, tiers]);
 
-  const filtersOn = Boolean(query || status !== "all" || tierFilter !== "all" || custGst !== "ALL" || period !== "all" || productFilter || minBilled);
+  const filtersOn = Boolean(nameQ || phoneQ || billQ || gstQ || status !== "all" || tierFilter !== "all" || custGst !== "ALL" || period !== "all" || productFilter || minBilled);
   const clearFilters = () => {
-    setQuery("");
+    setNameQ("");
+    setPhoneQ("");
+    setBillQ("");
+    setGstQ("");
     setStatus("all");
     setTierFilter("all");
     setCustGst("ALL");
@@ -1550,30 +1556,88 @@ export default function CustomersCRM({
 
       {/* Find & filter */}
       <div className="space-y-4 rounded-2xl border border-black/10 bg-white p-4 shadow-sm">
-        <div className="flex flex-col gap-2 md:flex-row">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-black/40" />
-            <input
-              className="h-10 w-full rounded-xl border border-black/10 bg-white pl-9 pr-9 text-sm font-semibold outline-none focus:border-[#2F6FED]"
-              placeholder="Search by name, mobile, GST no., address or bill no."
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {query && (
-              <button type="button" onClick={() => setQuery("")} aria-label="Clear search" className="absolute right-3 top-1/2 -translate-y-1/2 text-black/40 hover:text-black cursor-pointer">
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-          <select className={`${control} h-10 md:w-56 cursor-pointer`} value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}>
-            <option value="recent">Sort: Most recent</option>
-            <option value="oldest">Sort: Longest since last bill</option>
-            <option value="billed">Sort: Highest billed</option>
-            <option value="kg">Sort: Most kg bought</option>
-            <option value="bills">Sort: Most bills</option>
-            <option value="outstanding">Sort: Highest outstanding</option>
-            <option value="name">Sort: Name A–Z</option>
-          </select>
+        <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[repeat(5,minmax(0,1fr))_auto]">
+          <label className="block">
+            <span className={fieldLabel}>Customer name</span>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-black/40" />
+              <input
+                className="h-10 w-full rounded-xl border border-black/10 bg-white pl-8 pr-8 text-xs font-semibold outline-none focus:border-[#2F6FED]"
+                placeholder="Search name..."
+                value={nameQ}
+                onChange={(e) => setNameQ(e.target.value)}
+              />
+              {nameQ && (
+                <button type="button" onClick={() => setNameQ("")} aria-label="Clear" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-black/40 hover:text-black cursor-pointer">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </label>
+          <label className="block">
+            <span className={fieldLabel}>Mobile number</span>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-black/40" />
+              <input
+                className="h-10 w-full rounded-xl border border-black/10 bg-white pl-8 pr-8 text-xs font-semibold outline-none focus:border-[#2F6FED]"
+                placeholder="Search mobile..."
+                inputMode="numeric"
+                value={phoneQ}
+                onChange={(e) => setPhoneQ(e.target.value)}
+              />
+              {phoneQ && (
+                <button type="button" onClick={() => setPhoneQ("")} aria-label="Clear" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-black/40 hover:text-black cursor-pointer">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </label>
+          <label className="block">
+            <span className={fieldLabel}>Bill no.</span>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-black/40" />
+              <input
+                className="h-10 w-full rounded-xl border border-black/10 bg-white pl-8 pr-8 text-xs font-semibold outline-none focus:border-[#2F6FED]"
+                placeholder="e.g. INV-2026-..."
+                value={billQ}
+                onChange={(e) => setBillQ(e.target.value)}
+              />
+              {billQ && (
+                <button type="button" onClick={() => setBillQ("")} aria-label="Clear" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-black/40 hover:text-black cursor-pointer">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </label>
+          <label className="block">
+            <span className={fieldLabel}>GST no.</span>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-black/40" />
+              <input
+                className="h-10 w-full rounded-xl border border-black/10 bg-white pl-8 pr-8 text-xs font-semibold outline-none focus:border-[#2F6FED]"
+                placeholder="Search GST no..."
+                value={gstQ}
+                onChange={(e) => setGstQ(e.target.value)}
+              />
+              {gstQ && (
+                <button type="button" onClick={() => setGstQ("")} aria-label="Clear" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-black/40 hover:text-black cursor-pointer">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </label>
+          <label className="block">
+            <span className={fieldLabel}>Sort by</span>
+            <select className={`${control} h-10 w-full cursor-pointer`} value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}>
+              <option value="recent">Most recent</option>
+              <option value="oldest">Longest since last bill</option>
+              <option value="billed">Highest billed</option>
+              <option value="kg">Most kg bought</option>
+              <option value="bills">Most bills</option>
+              <option value="outstanding">Highest outstanding</option>
+              <option value="name">Name A–Z</option>
+            </select>
+          </label>
           <button
             type="button"
             onClick={exportAll}
