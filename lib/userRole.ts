@@ -14,7 +14,6 @@ export type RoleFilter = 'ALL' | UserRole;
 export const ROLE_FILTERS: readonly (readonly [RoleFilter, string])[] = [
   ['ALL', 'All'],
   ['admin', 'Admin'],
-  ['sales', 'Sales'],
   ['staff', 'Staff'],
 ];
 

@@ -350,7 +350,7 @@ export default function StoreSettings({ productsCount = 221, categoriesList = []
   };
 
   // Passcodes
-  const [pcTarget, setPcTarget] = useState<'staff' | 'admin' | 'sales'>('staff');
+  const [pcTarget, setPcTarget] = useState<'staff' | 'admin'>('staff');
   const [pcCurrent, setPcCurrent] = useState('');
   const [pcNew, setPcNew] = useState('');
   const [pcAgain, setPcAgain] = useState('');
@@ -365,7 +365,7 @@ export default function StoreSettings({ productsCount = 221, categoriesList = []
     try {
       const res = await changePasscode(pcTarget, pcCurrent, pcNew);
       if (res.success) {
-        setPcMsg({ type: 'success', text: `${pcTarget === 'admin' ? 'Admin' : pcTarget === 'sales' ? 'Sales' : 'Staff'} passcode changed. The old one no longer works; use the new one from the next sign-in.` });
+        setPcMsg({ type: 'success', text: `${pcTarget === 'admin' ? 'Admin' : 'Staff'} passcode changed. The old one no longer works; use the new one from the next sign-in.` });
         setPcCurrent('');
         setPcNew('');
         setPcAgain('');
@@ -549,15 +549,14 @@ export default function StoreSettings({ productsCount = 221, categoriesList = []
 
         {/* PASSCODES */}
         <div className="rounded-2xl border border-black/10 bg-white p-5 shadow-sm">
-          <SectionTitle icon={<KeyRound size={18} />} title="Passcodes" hint="Change the passcode that admin, staff or sales use to sign in. Confirm with the current admin passcode. People already signed in stay signed in." />
+          <SectionTitle icon={<KeyRound size={18} />} title="Passcodes" hint="Change the passcode that admin or staff use to sign in. Confirm with the current admin passcode. People already signed in stay signed in." />
           <div className="grid grid-cols-1 gap-5">
             <div className="space-y-4">
               <div>
                 <span className="mb-1.5 block text-[9px] font-black uppercase tracking-wider text-black">Change the passcode for</span>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Passcode to change">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Passcode to change">
                   {([
                     ['staff', 'Staff', 'Billing, history, credits'],
-                    ['sales', 'Sales', 'Billing, orders, quotations, reports'],
                     ['admin', 'Admin', 'Full access'],
                   ] as const).map(([k, t, sub]) => (
                     <button key={k} type="button" role="radio" aria-checked={pcTarget === k} onClick={() => { setPcTarget(k); setPcMsg(null); }}

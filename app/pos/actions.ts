@@ -70,7 +70,8 @@ async function roleForPasscode(entered: string): Promise<PasscodeRole | null> {
   const normalized = entered.replace(/\s/g, "");
   if (!normalized) return null;
   const hashes = await readPasscodeHashes();
-  for (const role of ["admin", "staff", "sales"] as const) {
+  // Only admin and staff can sign in (this shop has no Sales login).
+  for (const role of ["admin", "staff"] as const) {
     const hash = hashes[role];
     if (hash ? matchesHash(normalized, hash) : normalized === envPasscode(role)) return role;
   }
@@ -121,6 +122,7 @@ export async function changePasscode(
   currentAdminPasscode: string,
   newPasscode: string,
 ): Promise<{ success: boolean; error?: string }> {
+  if (target !== "admin" && target !== "staff") return { success: false, error: "Only the admin and staff passcodes can be changed." };
   if ((await roleForPasscode(currentAdminPasscode)) !== "admin") {
     return { success: false, error: "The current admin passcode is incorrect." };
   }
@@ -134,12 +136,9 @@ export async function changePasscode(
   if (other && other !== target) {
     return { success: false, error: `That passcode is already used for ${other}. Choose a different one.` };
   }
-  const column = target === "admin" ? "admin_passcode_hash" : target === "sales" ? "sales_passcode_hash" : "staff_passcode_hash";
+  const column = target === "admin" ? "admin_passcode_hash" : "staff_passcode_hash";
   const { error } = await supabase.from("store_settings").update({ [column]: hashPasscode(next) }).eq("id", 1);
   if (error) {
-    if (target === "sales" && /column|schema cache/i.test(error.message)) {
-      return { success: false, error: "The Sales passcode needs the 2026-12-20 database update. Run supabase_migrations/2026-12-20_retail_wholesale_gst_invoices.sql in Supabase, then try again." };
-    }
     return { success: false, error: /column|schema cache/i.test(error.message) ? MISSING_COLUMNS_HINT : error.message };
   }
   return { success: true };
